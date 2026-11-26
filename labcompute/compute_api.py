@@ -19,8 +19,15 @@ class Limits(BaseModel):
     cpus:int=Field(default=1,ge=1,le=8192)
     memory_mb:int=Field(default=2048,ge=64,le=67108864)
     gpus:int=Field(default=0,ge=0,le=256)
-    gpu_uuid:str|None=Field(default=None,max_length=80)
+    gpu_uuid:str|None=Field(default=None,pattern=r"^GPU-[A-Za-z0-9-]{1,64}$")
     time_minutes:int=Field(default=60,ge=1,le=525600)
+
+    def launch_values(self):
+        values=self.model_dump()
+        for key in ("gpus","gpu_uuid"):
+            if key not in self.model_fields_set:
+                values.pop(key)
+        return values
 
 
 class Job(Limits):
@@ -75,7 +82,7 @@ def start_job(project_id:str,body:Job,request:Request,idempotency_key:str|None=H
     if any(len(arg)>1024 or "\0" in arg for arg in body.args):
         raise HTTPException(422,"Invalid script argument")
     s=svc(request)
-    return s.public(s.create(actor(request),project_id,"job",body.model_dump(),launch_key(idempotency_key)))
+    return s.public(s.create(actor(request),project_id,"job",body.launch_values(),launch_key(idempotency_key)))
 
 
 @router.post("/projects/{project_id}/jobs/{job_id}/cancel")
@@ -96,7 +103,7 @@ def project_jupyter(project_id:str,request:Request):
 @router.post("/projects/{project_id}/jupyter",status_code=202)
 def start_jupyter(project_id:str,body:Limits,request:Request,idempotency_key:str|None=Header(None)):
     s=svc(request); user=actor(request)
-    s.create(user,project_id,"jupyter",body.model_dump(),launch_key(idempotency_key))
+    s.create(user,project_id,"jupyter",body.launch_values(),launch_key(idempotency_key))
     return s.jupyter(user["id"],project_id)
 
 

@@ -93,6 +93,11 @@ def _json(value) -> str:
     return text
 
 
+def file_revision(info: os.stat_result) -> str:
+    identity = (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    return 'stat-' + hashlib.sha256(repr(identity).encode('ascii')).hexdigest()
+
+
 def _fingerprint(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
@@ -247,7 +252,7 @@ CREATE TABLE IF NOT EXISTS projects (
  id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
  kind TEXT NOT NULL, gpu INTEGER, env TEXT NOT NULL, cover TEXT, created REAL NOT NULL, updated REAL NOT NULL,
  ready INTEGER NOT NULL DEFAULT 1, runtime_id TEXT NOT NULL DEFAULT 'default',
- runtime_fingerprint TEXT NOT NULL DEFAULT '', runtime_python TEXT NOT NULL DEFAULT '', UNIQUE(owner,name)
+ runtime_fingerprint TEXT NOT NULL DEFAULT '', runtime_python TEXT NOT NULL DEFAULT '', preferred_device TEXT, UNIQUE(owner,name)
 );
 CREATE TABLE IF NOT EXISTS audit_core (
  seq INTEGER PRIMARY KEY, created REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL
@@ -306,6 +311,8 @@ class Core:
                     db.execute("ALTER TABLE projects ADD COLUMN runtime_fingerprint TEXT NOT NULL DEFAULT ''")
                 if "runtime_python" not in project_columns:
                     db.execute("ALTER TABLE projects ADD COLUMN runtime_python TEXT NOT NULL DEFAULT ''")
+                if "preferred_device" not in project_columns:
+                    db.execute("ALTER TABLE projects ADD COLUMN preferred_device TEXT")
         if os.name == "posix":
             self.db_path.chmod(0o600)
 
@@ -547,10 +554,13 @@ class Core:
             self._audit(db, actor_id, "account.delete", target)
 
     @staticmethod
-    def _validate_project_props(name, kind, gpu, env, cover):
+    def _validate_project_props(name, kind, gpu, env, cover, preferred_device):
         name = validate_label(name, 64)
         if kind not in PROJECT_KIND or gpu is not None and (type(gpu) is not int or not 0 <= gpu < 4096):
             raise CoreError(422, "Invalid project type or preferred GPU")
+        if preferred_device is not None and (gpu is not None or not isinstance(preferred_device,str)
+                or not re.fullmatch(r"cpu|auto|GPU-[A-Za-z0-9-]{1,64}",preferred_device)):
+            raise CoreError(422,"Choose CPU, automatic GPU allocation or a single GPU UUID")
         if not isinstance(env, dict) or len(env) > 80:
             raise CoreError(422, "Invalid environment selection")
         for package, version in env.items():
@@ -559,7 +569,7 @@ class Core:
                 raise CoreError(422, "Invalid package name or version")
         if cover is not None and not isinstance(cover, dict):
             raise CoreError(422, "Invalid project cover")
-        return name, kind, gpu, _json(env), _json(cover) if cover is not None else None
+        return name, kind, gpu, _json(env), _json(cover) if cover is not None else None, preferred_device
 
     def _validate_assets(self, owner, project, env, cover):
         if cover is not None:
@@ -574,6 +584,7 @@ class Core:
         return {"id": row["id"], "owner": row["owner"], "name": row["name"], "kind": row["kind"],
                 "runtime_id": row["runtime_id"], "runtime_fingerprint": row["runtime_fingerprint"], "runtime_python": row["runtime_python"],
                 "gpu": row["gpu"], "env": json.loads(row["env"]), "cover": json.loads(row["cover"]) if row["cover"] else None,
+                "preferred_device": row["preferred_device"] or ("legacy" if row["gpu"] is not None else "cpu"),
                 "created": row["created"], "updated": row["updated"],
                 "path": str(self.homes / row["owner"] / row["id"]),
                 "display_path": str(self.display_homes / row["owner"] / row["id"]),
@@ -624,9 +635,9 @@ class Core:
         except RuntimeConfigError as error:
             raise CoreError(503, str(error)) from error
 
-    def create_project(self, actor_id, *, name, kind="general", gpu=None, env=None, cover=None, runtime_id="default"):
+    def create_project(self, actor_id, *, name, kind="general", gpu=None, env=None, cover=None, runtime_id="default",preferred_device=None):
         env = {} if env is None else env
-        values = self._validate_project_props(name, kind, gpu, env, cover)
+        values = self._validate_project_props(name, kind, gpu, env, cover, preferred_device)
         with self.transaction() as db:
             self._user(db, actor_id)
             pending = db.execute("SELECT id,ready,runtime_id,runtime_fingerprint FROM projects WHERE owner=? AND name=?",
@@ -648,8 +659,8 @@ class Core:
             self._validate_assets(actor_id, project_id, env, cover)
             if not pending:
                 now = time.time()
-                db.execute("INSERT INTO projects(id,owner,name,kind,gpu,env,cover,created,updated,ready,runtime_id,runtime_fingerprint,runtime_python) "
-                           "VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)", (project_id, actor_id, *values, now, now, runtime_id, fingerprint, selected_python))
+                db.execute("INSERT INTO projects(id,owner,name,kind,gpu,env,cover,preferred_device,created,updated,ready,runtime_id,runtime_fingerprint,runtime_python) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,?,0,?,?,?)", (project_id, actor_id, *values, now, now, runtime_id, fingerprint, selected_python))
         # Reserve a stable id first. A failed helper operation can be retried with the same project name.
         with self.transaction() as db:
             self._user(db, actor_id)
@@ -663,20 +674,26 @@ class Core:
                 if _special(directory.lstat()) or not directory.is_dir():
                     raise CoreError(403, "Invalid project directory")
             self._provision("create", actor_id, project_id)
-            db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,ready=1 WHERE id=?", (*values, project_id))
+            db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,preferred_device=?,ready=1 WHERE id=?", (*values, project_id))
             self._audit(db, actor_id, "project.create", project_id)
             return self._project(db, actor_id, project_id)
 
     def update_project(self, actor_id, project_id, changes):
-        if set(changes) - {"name", "kind", "gpu", "env", "cover"}:
+        if set(changes) - {"name", "kind", "gpu", "env", "cover","preferred_device"}:
             raise CoreError(422, "Unsupported project change")
         with self.transaction() as db:
             old = self._project(db, actor_id, project_id)
             props = old | changes
-            values = self._validate_project_props(*(props[k] for k in ("name", "kind", "gpu", "env", "cover")))
+            if "preferred_device" in changes:
+                if changes["preferred_device"] is None:
+                    raise CoreError(422,"Choose a preferred device")
+                props["gpu"]=changes.get("gpu")
+            elif "gpu" in changes or old["preferred_device"]=="legacy":
+                props["preferred_device"]=None
+            values = self._validate_project_props(*(props[k] for k in ("name", "kind", "gpu", "env", "cover","preferred_device")))
             self._validate_assets(actor_id, project_id, props["env"], props["cover"])
             try:
-                db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,updated=? WHERE id=?",
+                db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,preferred_device=?,updated=? WHERE id=?",
                            (*values, time.time(), project_id))
             except sqlite3.IntegrityError:
                 raise CoreError(409, "Project name already exists") from None
@@ -793,7 +810,12 @@ class Core:
         with self.transaction() as db:
             self._project(db, actor_id, project_id)
             with _folder(self.homes, [actor_id, project_id, *parts[:-1]]) as parent:
-                if _fingerprint(parent.bytes(parts[-1])) != etag:
+                if etag.startswith('stat-'):
+                    with parent.open_read(parts[-1]) as stream:
+                        actual = file_revision(os.fstat(stream.fileno()))
+                else:
+                    actual = _fingerprint(parent.bytes(parts[-1]))
+                if actual != etag:
                     raise CoreError(409, "File was changed; reopen before deleting")
                 os.unlink(parent.arg(parts[-1]), dir_fd=parent.fd)
 

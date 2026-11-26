@@ -46,7 +46,17 @@ def page(base,project):
         lines.append('<tr><td>'+h(row["script"])+'</td><td>'+h(row["state"])+'</td><td>'+h(row["cpus"])+'</td><td>'+h(row["gpus"])+'</td><td>'+button+'</td></tr>')
     submit=form+'<input type="hidden" name="action" value="start"><input type="hidden" name="key" value="'+secrets.token_hex(16)+'">'
     submit+='<label>项目内的 Python 文件 <input name="script" required placeholder="train.py"></label>'
-    for key,label,default,minimum in (("cpus","CPU 核数",1,1),("memory_mb","内存（MiB）",2048,64),("gpus","GPU 张数",0,0),("time_minutes","时限（分钟）",60,1)):
+    devices=call({"action":"devices","project":project})
+    preferred=devices["preferred_device"]
+    labels={"cpu":"CPU","auto":"自动分配 GPU",**{u:u for u in devices["choices"]}}
+    if preferred in labels:
+        first='<option value="project">项目首选 · '+h(labels[preferred])+'</option>'
+    else:
+        label=("原 GPU 编号 "+str(devices["gpu"])) if preferred=="legacy" else preferred
+        first='<option value="" selected disabled>'+h(label)+' · 请明确选择本次设备</option>'
+    submit+='<label>计算设备 <select name="device" required>'+first+''.join(
+        '<option value="'+h(value)+'">'+h(label)+'</option>' for value,label in labels.items())+'</select></label>'
+    for key,label,default,minimum in (("cpus","CPU 核数",1,1),("memory_mb","内存（MiB）",2048,64),("gpu_count","手动选择自动分配时的 GPU 张数",1,1),("time_minutes","时限（分钟）",60,1)):
         submit+='<label>'+label+' <input type="number" name="'+key+'" min="'+str(minimum)+'" value="'+str(default)+'" required></label>'
     return '<a href="'+h(base)+'">项目列表</a><h1>'+h(chosen["name"])+'</h1>'+submit+'<button>提交到 Slurm</button></form><h2>作业</h2>'+(
         '<p>调度状态暂时无法采集</p>' if rows["errors"] else '')+'<table><thead><tr><th>文件</th><th>状态</th><th>CPU</th><th>GPU</th><th>操作</th></tr></thead><tbody>'+''.join(lines)+'</tbody></table>'
@@ -71,7 +81,13 @@ def application(env,start):
             form={k:v[0] for k,v in parse_qs(env["wsgi.input"].read(length).decode("utf-8")).items()}
             project=form["project"]
             if form["action"]=="start":
-                job={k:int(form[k]) for k in ("cpus","memory_mb","gpus","time_minutes")}
+                job={k:int(form[k]) for k in ("cpus","memory_mb","time_minutes")}
+                device=form.get("device")
+                if device=="cpu":job["gpus"]=0
+                elif device=="auto":job["gpus"]=int(form["gpu_count"])
+                elif device and device.startswith("GPU-"):job.update(gpus=1,gpu_uuid=device)
+                elif device is None and "gpus" in form:job["gpus"]=int(form["gpus"])
+                elif device!="project":raise QueueError(422,"请明确选择本次设备")
                 call({"action":"start","project":project,"key":form["key"],"job":dict(job,script=form["script"])})
             elif form["action"]=="cancel":
                 call({"action":"cancel","project":project,"workload":form["workload"]})

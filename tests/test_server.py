@@ -12,6 +12,7 @@ import threading
 import time
 import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.cookiejar import CookieJar
 from pathlib import Path
@@ -153,6 +154,133 @@ class TestPortal(unittest.TestCase):
         self.member.call('PATCH','/api/projects/'+self.project,{'cover':{'image_id':image['id']}})
         self.member.call('DELETE','/api/gallery/'+image['id'],expect=409)
 
+    def test_shared_library_filters_preserve_private_project_views(self):
+        project = self.member.call('POST','/api/projects',{'name':'Asset scopes'},201)['id']
+        other = self.member.call('POST','/api/projects',{'name':'Other private images'},201)['id']
+        png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2X8AAAAASUVORK5CYII=')
+        for route, collection in [('packages','packages'),('gallery','images')]:
+            with self.subTest(route=route), patch('labcompute.assets.build_environment',return_value='test-scope'):
+                def upload(client, target, label):
+                    filename, data = make_wheel('scope_probe_' + label) if route=='packages' else ('cover.png',png)
+                    query = {'scope':'shared','filename':filename,'label':label}
+                    if target:
+                        query.update(scope='project',project_id=target)
+                    record = client.call('POST','/api/'+route+'/upload?'+urlencode(query),data,201)
+                    return record.get('package',record)['id']
+
+                def ids(client, query=''):
+                    return {row['id'] for row in client.call('GET','/api/'+route+query)[collection]}
+
+                shared = upload(self.admin, None, 'shared')
+                private = upload(self.member, project, 'private')
+                sibling = upload(self.member, other, 'sibling')
+                self.assertTrue({shared,private,sibling} <= ids(self.member))
+                public = ids(self.member,'?scope=shared')
+                self.assertIn(shared,public)
+                self.assertFalse({private,sibling} & public)
+                mine = ids(self.member,'?project_id='+project)
+                self.assertTrue({shared,private} <= mine)
+                self.assertNotIn(sibling,mine)
+                self.assertFalse({private,sibling} & ids(self.stranger))
+                self.stranger.call('GET','/api/'+route+'?scope=shared&project_id='+project,expect=404)
+                if route=='gallery':
+                    self.member.call('PATCH','/api/projects/'+project,{'cover':{'image_id':sibling}},404)
+                    self.member.call('PATCH','/api/projects/'+project,{'cover':{'image_id':shared}})
+                    self.member.call('PATCH','/api/projects/'+project,{'cover':{'image_id':private}})
+
+    def test_slow_import_respects_intervening_package_selection(self):
+        old_name, old_data = make_wheel('race_probe','1.0')
+        new_name, new_data = make_wheel('race_probe','2.0')
+        unrelated_name, unrelated_data = make_wheel('race_other')
+        def publish(name, data):
+            query = urlencode({'scope':'shared','filename':name})
+            return self.admin.call('POST','/api/packages/upload?'+query,data,201)['package']['id']
+        newer = publish(new_name,new_data)
+        unrelated = publish(unrelated_name,unrelated_data)
+        for change in ('select','select then remove','second import','different package'):
+            with self.subTest(change=change):
+                project = self.member.call('POST','/api/projects',{'name':'Concurrent '+change},201)['id']
+                route = '/api/projects/'+project+'/packages'
+                started, finish = threading.Event(), threading.Event()
+                def slow_transfer(url, destination, limit):
+                    started.set()
+                    if not finish.wait(12):
+                        raise AssertionError('Delayed import never resumed')
+                    destination.write_bytes(old_data)
+                    return old_name
+                with patch('labcompute.assets_api.fetch_archive',side_effect=slow_transfer), \
+                     patch('labcompute.assets.build_environment',return_value='test-selection'), \
+                     ThreadPoolExecutor(max_workers=1) as pool:
+                    transfer = pool.submit(self.member.call,'POST','/api/packages/import',{
+                        'scope':'project','project_id':project,'url':'https://upstream.example/'+old_name
+                    },201)
+                    try:
+                        self.assertTrue(started.wait(8))
+                        if change=='second import':
+                            query = urlencode({'scope':'project','project_id':project,'filename':new_name})
+                            result = self.member.call('POST','/api/packages/upload?'+query,new_data,201)
+                            self.assertTrue(result['applied'])
+                            active = result['package']['id']
+                        else:
+                            active = unrelated if change=='different package' else newer
+                            self.member.call('POST',route,{'package_id':active})
+                            if change=='select then remove':
+                                self.member.call('DELETE',route+'/'+active)
+                    finally:
+                        finish.set()
+                    late = transfer.result()
+                    retained = late['package']['id']
+                    self.assertEqual(self.member.call('GET','/api/packages/'+retained+'/download'),old_data)
+                    selected = self.member.call('GET','/api/packages?project_id='+project)['selected']
+                    if change=='different package':
+                        self.assertTrue(late['applied'])
+                        self.assertEqual(set(selected),{retained,unrelated})
+                    else:
+                        self.assertFalse(late['applied'])
+                        self.assertTrue(late['selection_changed'])
+                        self.assertEqual(selected,[] if change=='select then remove' else [active])
+                        retry = self.member.call('POST',route,{'package_id':retained})
+                        self.assertEqual(retry['selected'],[retained])
+                        self.assertEqual(retry['env'],{'race-probe':'1.0'})
+
+    def test_full_page_preview_is_private_bounded_and_can_remove_large_artifacts(self):
+        from labcompute.core import TEXT_LIMIT
+        from labcompute.file_preview import EXCERPT_BYTES
+
+        project = self.member.call('POST','/api/projects',{'name':'File previews'},201)['id']
+        route = '/api/projects/'+project
+        large = b'a'*(EXCERPT_BYTES-1)+'测'.encode()+b'1'*(TEXT_LIMIT+1)
+        png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2X8AAAAASUVORK5CYII=')
+        cases = [('notes.txt',b'two\r\nlines\r\n','text'),('plot.png',png,'image'),
+                 ('weights.pt',b'\0\x02a\r\n','binary'),('metrics.log',large,'excerpt'),
+                 ('ascii-data.pdf',b'%PDF-1.4\nend','binary')]
+        for name, data, mode in cases:
+            self.member.call('POST',route+'/upload?'+urlencode({'path':name}),data,201)
+            query = urlencode({'path':name,'preview':'true'})
+            record = self.member.call('GET',route+'/file?'+query)
+            self.assertEqual((record['mode'],record['path'],record['size']), (mode,name,len(data)))
+            self.admin.call('GET',route+'/file?'+query,expect=404)
+            self.stranger.call('GET',route+'/file?'+query,expect=404)
+            if mode=='text':
+                old = self.member.call('GET',route+'/file?'+urlencode({'path':name}))
+                self.assertEqual((record['content'],record['etag']), (old['content'],old['etag']))
+            elif mode=='image':
+                self.assertEqual((record['width'],record['height'],record['mime']), (1,1,'image/png'))
+                self.assertEqual(base64.b64decode(record['base64']),png)
+            elif mode=='excerpt':
+                self.assertEqual(record['content'],'a'*(EXCERPT_BYTES-1))
+                self.assertEqual(record['tail'],'1'*EXCERPT_BYTES)
+                location = self.app.state.core.project_dir('member_one',project) / name
+                with location.open('ab') as f:
+                    f.write(b'updated')
+                self.member.call('DELETE',route+'/file?'+urlencode({'path':name,'etag':record['revision']}),expect=409)
+                updated = self.member.call('GET',route+'/file?'+query)
+                self.admin.call('DELETE',route+'/file?'+urlencode({'path':name,'etag':updated['revision']}),expect=404)
+                self.member.call('DELETE',route+'/file?'+urlencode({'path':name,'etag':updated['revision']}),expect=204)
+                self.member.call('GET',route+'/file?'+query,expect=404)
+            else:
+                self.assertFalse({'content','base64'} & record.keys())
+
     def test_storage_full_and_unavailable_compute(self):
         filename,raw=make_wheel('space_probe')
         from collections import namedtuple
@@ -190,7 +318,6 @@ class TestPortal(unittest.TestCase):
         self.assertEqual(runtime_paths(self.app.state.core,'member_one',self.project),[])
 
     def test_portal_and_queue_can_upgrade_a_retained_environment_together(self):
-        from concurrent.futures import ThreadPoolExecutor
         from labcompute.assets import init_assets
         from labcompute.core import Core
 

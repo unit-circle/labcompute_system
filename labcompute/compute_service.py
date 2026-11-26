@@ -161,6 +161,17 @@ class Compute:
                 "memory_mb":row["memory_mb"], "time_minutes":row["time_minutes"], "script":row["script"],
                 "args":json.loads(row["args"]), "env_paths":json.loads(row["env"]), "gpu_uuid":row.get("requested_gpu_uuid"),**binding}
 
+    @staticmethod
+    def device_request(values,project,replay=None):
+        if "gpus" in values or "gpu_uuid" in values:
+            return {"gpus":values.get("gpus",1 if values.get("gpu_uuid") else 0),"gpu_uuid":values.get("gpu_uuid")}
+        if replay:
+            return {"gpus":replay["gpus"],"gpu_uuid":replay["requested_gpu_uuid"]}
+        device=project["preferred_device"]
+        if device=="legacy":
+            deny(409,"Confirm the project's old GPU index by selecting a GPU UUID, CPU or automatic allocation")
+        return {"gpus":0 if device=="cpu" else 1,"gpu_uuid":None if device in {"cpu","auto"} else device}
+
     def create(self, actor, project_id, kind, values, key=None):
         owner=actor["id"]
         with self.guard():
@@ -174,6 +185,7 @@ class Compute:
                 found=self.rows("WHERE project_id=? AND kind=? AND request_key=?",(project_id,kind,key))
                 if found:
                     row=found[0]
+                    values=values|self.device_request(values,project,row)
                     if any(row[k]!=values[k] for k in settings_spec()) or row.get("requested_gpu_uuid")!=values.get("gpu_uuid") or row["script"]!=values.get("script") or json.loads(row["args"])!=values.get("args",[]):
                         deny(409,"Idempotency key already used for another launch")
                     return row
@@ -182,12 +194,21 @@ class Compute:
                 if records and records[0]["state"] not in TERMINAL:
                     live=self.jupyter_status(records[0])
                     if live["state"] not in TERMINAL:
+                        if "gpus" in values or "gpu_uuid" in values:
+                            requested=self.device_request(values,project)
+                            if (requested["gpus"],requested["gpu_uuid"])!=(records[0]["gpus"],records[0]["requested_gpu_uuid"]):
+                                deny(409,"Stop the existing Jupyter session before changing its compute device")
                         return self.get(records[0]["id"])
+            values=values|self.device_request(values,project)
             for name,limit in settings_spec().items():
                 if not (0 if name=="gpus" else 1) <= values[name] <= limit:
                     deny(422,"Requested "+name+" exceeds configured limits")
-            if values.get("gpu_uuid") and (values["gpus"]!=1 or values["gpu_uuid"] not in self.slurm.bindings):
-                deny(422,"Requested GPU has no configured Slurm device binding")
+            target=values.get("gpu_uuid")
+            if target:
+                if values["gpus"]!=1 or target not in self.slurm.bindings:
+                    deny(422,"Requested GPU has no unique Slurm device binding")
+                if not any(choice["uuid"]==target for choice in self.dashboard(actor)["gpu_choices"]):
+                    deny(409,"Selected GPU is unavailable. Choose another device or retry after the next hardware sample")
             limits=int(os.environ.get("LABCOMPUTE_MAX_ACTIVE_PER_USER",16))
             active=sum(r["state"] not in TERMINAL for r in self.rows("WHERE owner=?",(owner,)))
             if active>=limits:
@@ -477,10 +498,11 @@ class Compute:
             totals["allocated_gpu_uuids"]=sorted({gpu for w in active for gpu in w["allocated_gpu_uuids"] or []})
             totals["allocation_complete"]=all(w["allocated_gpu_uuids"] is not None for w in active)
             projects.append(totals)
-        return version, {"node":socket.gethostname(),"sampled_at":instant(),"capabilities":{"slurm":self.slurm.available,
+        bindings=self.slurm.bindings if self.slurm.available else {}
+        return version, {"node":socket.gethostname(),"sampled_at":instant(),"capabilities":{"project_device_preferences":True,"slurm":self.slurm.available,
                 "jupyter":self.hub.available,"gpu":bool(devices),"dcgm":dcgm_fresh},
                 "errors":list(dict.fromkeys(errors)),"workloads":result,"projects":projects,"gpus":devices,
-                "gpu_choices":[{"uuid":u,"gres":g} for u,g in self.slurm.bindings.items()]}
+                "gpu_choices":[{"uuid":g["uuid"],"gres":bindings[g["uuid"]]} for g in devices if g["uuid"] in bindings]}
 
     def issue_ticket(self,owner,state):
         self.core.user(owner)

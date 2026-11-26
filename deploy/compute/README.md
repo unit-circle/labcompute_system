@@ -59,7 +59,7 @@ AccountingStoreFlags 可留空，也可按需选择 no_stdio、job_comment、job
 
 ## 2. 真实 GPU 绑定与 CPU 计量
 
-启动前用 nvidia-smi 核对设备 UUID、设备文件 minor number、Slurm 的 GRES 定义，填写配置文件。gpu_indices 的键是站点 Slurm 全局设备编号，值是对应 GPU UUID。显式选卡还需要为每张卡配置唯一的 Slurm GRES type，并在 gpu_bindings 维护 UUID 到 type 的映射。没有映射时，成员仍可请求 GPU 张数，由调度器选卡。保持 PrologFlags=Alloc（或现场等价的分配时执行设置），在同一节点通过一次 GPU 作业核对分配回执。未验证的编号不要复制到配置。
+启动前用 nvidia-smi 核对设备 UUID、设备文件 minor number、Slurm 的 GRES 定义，填写配置文件。gpu_indices 的键是站点 Slurm 全局设备编号，值是对应 GPU UUID。显式选卡还需要为每张卡配置唯一的 Slurm GRES type，并在 gpu_bindings 维护 UUID 到 type 的映射。没有映射时，成员仍可请求 GPU 张数，由调度器选卡。同一 GRES 类型不能用于指定两张不同的卡。只有节点采样中出现、且具备唯一 GRES 映射的 UUID 可设为具体首选。显式指定 UUID 时，批处理脚本调用 `/usr/local/libexec/labcompute-slurm verify-allocation` 核对 root 生成的 `/run/labcompute-allocations/<SLURM_JOB_ID>.json`。作业号、运行账号、时间或唯一设备 UUID 不符或回执缺失，会在执行项目代码前结束此次启动并记录原因。CPU 作业和自动分配 GPU 的作业按调度器的正常分配启动。只保存设备序号的旧项目需要在项目设置确认一次首选。保持 PrologFlags=Alloc（或现场等价的分配时执行设置），在同一节点通过一次 GPU 作业核对分配回执。未验证的编号不要复制到配置。
 
 Prolog 为受管项目作业在 /run/labcompute-allocations 写入实际已分配设备，Epilog 清理。门户只接受 root 控制、当前作业号及项目 UID 匹配的回执。CPU 和内存从 job_<id> 汇总 cgroup 的 cpu.stat 和 memory.current 读取。CPU 按两次 usage_usec 的增量计算等效核数。GPU 进程通过宿主机 PID 的 cgroup 归属项目。显存、整卡温度/功耗/利用率采自 nvidia-smi 或指定 DCGM Exporter 的 Prometheus 数据。设备分配回执与进程采样分别保留；读不到的数据为 null。MIG/驱动不提供的读数不会推算到项目头上。
 

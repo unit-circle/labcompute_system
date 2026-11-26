@@ -3,7 +3,7 @@ import {api,endpoint,projectPath,runtimeLabel,t,esc,title,btn,empty,field,input,
 const shared=()=>t('整机公共库','Server-wide library');
 const privateScope=()=>t('我的项目','My project');
 const uploadField=(name,accept)=>'<input type="file" name="'+name+'" accept="'+accept+'" required>';
-const optionalProject=(id)=>id?{project_id:id}:{};
+const optionalProject=(id)=>id?{project_id:id}:{scope:'shared'};
 export function imageUrl(item){
   if(!item?.url)return '';
   try{
@@ -21,7 +21,7 @@ export async function packageView(ctx,project){
     missing:t('站点已移除此解释器。请联系管理员恢复该配置。','This runtime profile was removed. Ask an administrator to restore it.'),
     unavailable:t('服务器暂时无法读取解释器配置或镜像。','The server cannot read the runtime configuration or image.')
   }[project?.runtime_status];
-  const selected=new Set(response.selected??[]),packages=response.packages??[];
+  const selected=new Set(response.selected??[]),packages=(response.packages??[]).filter(item=>target||item.scope==='shared');
   const actions=btn('pkg-import',t('添加软件包','Add package'),target,true);
   const heading=project?'<div class="sectionhead"><h2>'+t('环境与软件包','Environment & packages')+'</h2>'+actions+'</div>':title(t('软件包','Packages'),t('导入新的发行包，或选用已保存的版本。','Import a distribution or reuse a saved version.'),actions);
   const selectTarget=project?'':'<div class="live-filters">'+field(t('查看范围','Show packages for'),select('catalog-target',[['',shared()],...projects.map(p=>[p.id,p.name])],target,'data-change="catalog-target"'))+'</div>';
@@ -62,7 +62,11 @@ export async function assetsAction(k,id,ctx,privateProjectId){
       if(val(f,'source')==='url')result=await api('/packages/import',{method:'POST',body:{url:val(f,'url').trim(),scope,project_id}});
       else{const file=f.elements.archive.files[0];if(!file)throw Error(t('请选择安装包。','Choose a distribution file.'));
         result=await api('/packages/upload',{method:'POST',query:{scope,project_id,filename:file.name},raw:file})}
-      toast(result.preparation_error?t('安装包已保存，环境准备失败。','Archive saved; environment preparation failed.')+' '+result.preparation_error:t('安装包已保存','Distribution saved'));
+      if(result.selection_changed){
+        toast(t('安装包已保存。传输期间你已更改此包的选择，要切换请点击“选用此版本”。','Archive saved. Your selection changed during transfer. Choose “Use this version” to switch.'));
+      }else{
+        toast(result.preparation_error?t('安装包已保存，环境准备失败。可点击“选用此版本”重试。','Archive saved. Choose “Use this version” to retry preparation.')+' '+result.preparation_error:t('安装包已保存','Distribution saved'));
+      }
       if(!project&&project_id&&preferred!==project_id)navigate('packages',{target:project_id});else await refresh();
     }});return;
   }
@@ -105,7 +109,8 @@ export async function assetsAction(k,id,ctx,privateProjectId){
   }
 }
 export async function galleryView(ctx){
-  const {user,route,projects,signal}=ctx,target=route.p.get('target')??'',{images}=await api('/gallery',{query:optionalProject(target),signal});
+  const {user,route,projects,signal}=ctx,target=route.p.get('target')??'',response=await api('/gallery',{query:optionalProject(target),signal});
+  const images=(response.images??[]).filter(item=>target||item.scope==='shared');
   return title(t('图片库','Image library'),t('为项目选择公共图片或保存自己的封面。','Choose a shared image or store a private project cover.'),btn('gallery-upload',t('添加图片','Add image'),'',true))+
     '<div class="live-filters">'+field(t('查看范围','Show images for'),select('gallery-target',[['',t('公共图库','Shared gallery')],...projects.map(p=>[p.id,p.name])],target,'data-change="gallery-target"'))+'</div>'+
     (images?.length?'<div class="live-tiles">'+images.map(i=>'<article class="live-card cover-tile"><img loading="lazy" alt="" src="'+esc(imageUrl(i))+'"><div><h3>'+esc(i.label)+'</h3><p>'+esc(i.scope==='shared'?t('公共图片','Shared image'):privateScope())+'</p>'+

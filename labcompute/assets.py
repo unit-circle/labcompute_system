@@ -28,6 +28,10 @@ CREATE TABLE IF NOT EXISTS selected_packages(
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
  name TEXT NOT NULL, PRIMARY KEY(project_id,name)
 );
+CREATE TABLE IF NOT EXISTS package_selection_revisions(
+ revision INTEGER PRIMARY KEY AUTOINCREMENT, project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, UNIQUE(project_id,name)
+);
 CREATE TABLE IF NOT EXISTS resolved_environments(
  project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, directory TEXT NOT NULL, public INTEGER NOT NULL,
  runtime_fingerprint TEXT NOT NULL DEFAULT ''
@@ -36,8 +40,14 @@ CREATE TABLE IF NOT EXISTS resolved_environments(
 
 
 def image_type(path):
-    # Images are served with a fixed raster MIME type, never as active documents.
-    raw = path.read_bytes()
+    result = raster_info(path.read_bytes())
+    if result is None:
+        raise HTTPException(422,'Choose a valid JPEG, PNG or WebP cover of up to 32 megapixels.')
+    return result[0]
+
+
+def raster_info(raw):
+    # File previews and covers share the same format and decoded pixel limits.
     width = height = 0
     if raw.startswith(b'\x89PNG\r\n\x1a\n') and len(raw) >= 45 and raw[12:16] == b'IHDR' and raw[-8:-4] == b'IEND':
         width, height = struct.unpack('>II', raw[16:24])
@@ -73,8 +83,8 @@ def image_type(path):
     else:
         mime = ''
     if not (width and height and width*height <= 32_000_000):
-        raise HTTPException(422,'Choose a valid JPEG, PNG or WebP cover of up to 32 megapixels.')
-    return mime
+        return None
+    return mime, width, height
 
 
 def clean_label(value):
@@ -118,13 +128,15 @@ def describe(row):
     return result
 
 
-def visible(db, uid, kind, project=None):
+def visible(db, uid, kind, project=None, *, shared_only=False):
     sql='SELECT a.* FROM assets a LEFT JOIN projects p ON a.project_id=p.id WHERE a.kind=? AND (a.scope=? OR p.owner=?)'
     params=[kind,'shared',uid]
     if project:
         authorize(db,uid,'project',project)
         sql+=' AND (a.project_id IS NULL OR a.project_id=?)'
         params.append(project)
+    if shared_only:
+        sql+=" AND a.scope='shared'"
     return db.execute(sql+' ORDER BY a.created_at DESC,a.id',params).fetchall()
 
 
@@ -183,6 +195,24 @@ def selected(db,project):
     return db.execute('SELECT a.* FROM selected_packages s JOIN assets a ON s.asset_id=a.id WHERE s.project_id=? ORDER BY s.name',(project,)).fetchall()
 
 
+def current_selection_revision(db):
+    # A URL can redirect to a new filename; the distribution name is known only after validation.
+    return db.execute('SELECT COALESCE(MAX(revision),0) FROM package_selection_revisions').fetchone()[0]
+
+
+class SelectionChanged(HTTPException):
+    def __init__(self):
+        super().__init__(409, 'The project selection changed during transfer. The archive is saved. Use this version to apply it.')
+
+
+def check_transfer_revision(db, project, name, started_at_revision):
+    if started_at_revision is not None and db.execute(
+        'SELECT 1 FROM package_selection_revisions WHERE project_id=? AND name=? AND revision>?',
+        (project, name, started_at_revision)
+    ).fetchone():
+        raise SelectionChanged()
+
+
 _guard_lock=threading.Lock()
 _building=set()
 
@@ -203,9 +233,9 @@ def environment_operation(core,project):
             _building.discard(key)
 
 
-def apply_package(core,uid,project,ident,remove=False):
+def apply_package(core,uid,project,ident,remove=False,*,started_at_revision=None):
     with environment_operation(core,project):
-        return _apply_package(core,uid,project,ident,remove)
+        return _apply_package(core,uid,project,ident,remove,started_at_revision)
 
 
 def project_runtime(core, runtime_id, expected):
@@ -218,14 +248,15 @@ def project_runtime(core, runtime_id, expected):
     return runtime
 
 
-def _apply_package(core,uid,project,ident,remove):
+def _apply_package(core,uid,project,ident,remove,started_at_revision):
     with closing(core.connect()) as db:
         available=visible(db,uid,'package',project)
         previous=selected(db,project)
         runtime_id, fingerprint = db.execute('SELECT runtime_id,runtime_fingerprint FROM projects WHERE id=?',(project,)).fetchone()
-    archive=next((a for a in available if a['id']==ident),None)
-    if not archive:
-        raise HTTPException(404,'Archive not found in this project or the shared library.')
+        archive=next((a for a in available if a['id']==ident),None)
+        if not archive:
+            raise HTTPException(404,'Archive not found in this project or the shared library.')
+        check_transfer_revision(db, project, archive['name'], started_at_revision)
     wanted={a['name']:a for a in previous}
     if remove:
         if archive['name'] not in wanted or wanted[archive['name']]['id']!=ident:
@@ -244,6 +275,7 @@ def _apply_package(core,uid,project,ident,remove):
                             expected_python=runtime['python']) if records else None
     with core.transaction() as db:
         authorize(db,uid,'project',project)
+        check_transfer_revision(db, project, archive['name'], started_at_revision)
         current=[a['id'] for a in selected(db,project)]
         if current != [a['id'] for a in previous]:
             raise HTTPException(409,'Package selections changed in another session. Reload and retry.')
@@ -251,6 +283,8 @@ def _apply_package(core,uid,project,ident,remove):
             db.execute('DELETE FROM selected_packages WHERE project_id=? AND asset_id=?',(project,ident))
         else:
             db.execute('INSERT OR REPLACE INTO selected_packages VALUES(?,?,?)',(project,ident,archive['name']))
+        # Retain the revision on deselection as well, so a select-then-remove cannot look unchanged.
+        db.execute('INSERT OR REPLACE INTO package_selection_revisions(project_id,name) VALUES(?,?)',(project,archive['name']))
         if key:
             project_runtime(core, runtime_id, runtime['fingerprint'])
             db.execute('INSERT OR REPLACE INTO resolved_environments(project_id,directory,public,runtime_fingerprint) VALUES(?,?,?,?)',

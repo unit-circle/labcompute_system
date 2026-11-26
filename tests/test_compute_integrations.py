@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
 from unittest.mock import patch
 
-from labcompute.compute_backends import Dcgm, Hub
+from labcompute.compute_backends import Dcgm, Hub, unique_bindings
 from labcompute.compute_metrics import NodeMetrics
 from labcompute.compute_ood import dispatch
 
@@ -159,6 +159,24 @@ class OodWebTest(unittest.TestCase):
         result=dispatch(Service(),"alice",{"action":"projects","owner":"admin"})
         self.assertEqual(result,[{"id":"1","name":"alice"}])
 
+    def test_ood_preferred_device_form_inherits_or_requires_explicit_override(self):
+        details={"preferred_device":"GPU-A","gpu":None,"choices":["GPU-A","GPU-B"]}
+        def data(req):
+            return {"projects":[{"id":"p","name":"Project"}],"jobs":{"jobs":[],"errors":[]},"devices":details}[req["action"]]
+        with patch.object(self.app,"call",side_effect=data):
+            self.assertIn('value="project">项目首选 · GPU-A',self.app.page("/","p"))
+            details.update(preferred_device="legacy",gpu=0)
+            page=self.app.page("/","p")
+            self.assertIn('value="" selected disabled',page);self.assertNotIn('value="project"',page)
+        for device,expected in (("project",{}),("cpu",{"gpus":0}),("auto",{"gpus":2}),("GPU-B",{"gpus":1,"gpu_uuid":"GPU-B"})):
+            body=("action=start&project=p&key=request&script=train.py&cpus=1&memory_mb=256&time_minutes=4&gpu_count=2&device="+device).encode()
+            env={"REQUEST_METHOD":"POST","CONTENT_LENGTH":str(len(body)),"wsgi.input":io.BytesIO(body),
+                 "HTTP_ORIGIN":"https://ood.invalid","CONTENT_TYPE":"application/x-www-form-urlencoded"}
+            with patch.dict(os.environ,{"LABCOMPUTE_OOD_ORIGIN":"https://ood.invalid"}),patch.object(self.app,"call") as submit:
+                self.app.application(env,lambda *_:None)
+                job=submit.call_args.args[0]["job"]
+                self.assertEqual({k:job[k] for k in ("gpus","gpu_uuid") if k in job},expected)
+
 
 class SlurmPrivacyTest(unittest.TestCase):
     @classmethod
@@ -190,6 +208,18 @@ class SlurmPrivacyTest(unittest.TestCase):
                 self.helper.launch({},"test",{},None)
             self.assertTrue(all(call.args[0][0] in {"/usr/bin/scontrol","/usr/bin/sacctmgr"} for call in runner.call_args_list))
 
+    def test_each_named_gpu_needs_a_unique_gres_and_confirmed_root_receipt(self):
+        self.assertEqual(unique_bindings({"GPU-A":"a100","GPU-B":"A100","GPU-C":"c","invalid":"bad"}),{"GPU-C":"c"})
+        with tempfile.TemporaryDirectory() as tmp,patch.object(self.helper,"trusted",side_effect=Path):
+            registry=Path(tmp)
+            expected={"uuids":["GPU-A"],"scheduler_id":"21","runtime_user":"test","allocated_at":201}
+            for change in ({"uuids":["GPU-B"]},{"uuids":[]},{"runtime_user":"other"},{"allocated_at":190},{"scheduler_id":"42"},{}):
+                (registry/"21.json").write_text(json.dumps(expected|change))
+                if change:
+                    with self.assertRaises(ValueError):self.helper.verify_allocation("21","test","GPU-A",200,registry)
+                else:self.helper.verify_allocation("21","test","GPU-A",200,registry)
+            with self.assertRaises((OSError,ValueError)):self.helper.verify_allocation("22","test","GPU-A",200,registry)
+
     def test_jupyter_submission_uses_private_process_environment_and_read_only_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
@@ -213,6 +243,16 @@ class SlurmPrivacyTest(unittest.TestCase):
                 train_body=command.call_args.kwargs["data"].decode()
                 self.assertIn(str(image),train_body);self.assertNotIn(str(default),train_body)
                 self.assertIn("3.9 python3 -s /workspace/train.py",train_body)
+                self.assertNotIn("verify-allocation",train_body)
+                self.helper.launch(cfg,uid,job|{"gpus":1},root)
+                self.assertNotIn("verify-allocation",command.call_args.kwargs["data"].decode())
+                bound=job|{"gpus":1,"gpu_uuid":"GPU-A"}
+                with self.assertRaises(ValueError):
+                    self.helper.launch(cfg|{"gpu_bindings":{"GPU-A":"a","GPU-B":"a"}},uid,bound,root)
+                self.helper.launch(cfg|{"gpu_bindings":{"GPU-A":"a"}},uid,bound,root)
+                allocation_body=command.call_args.kwargs["data"].decode()
+                self.assertIn("--gres=gpu:a:1",command.call_args.args[0])
+                self.assertLess(allocation_body.index("verify-allocation GPU-A"),allocation_body.index("exec /usr/bin/srun"))
                 self.assertEqual(self.helper.launch(cfg,uid,spec,root,{"JUPYTERHUB_API_TOKEN":ephemeral}),{"scheduler_id":"91"})
             args,kwargs=command.call_args
             self.assertEqual(set(kwargs["env"]),{"PATH","LC_ALL","APPTAINERENV_JUPYTERHUB_API_TOKEN"})

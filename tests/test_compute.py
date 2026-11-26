@@ -14,13 +14,15 @@ from urllib.error import HTTPError
 
 import uvicorn
 from fastapi import FastAPI, HTTPException
+from starlette.requests import Request as WebRequest
 
-from labcompute.compute_api import router, spawn_spec
+from labcompute.compute_api import Job, Limits, router, spawn_spec, start_job, start_jupyter
 from labcompute.compute_backends import ComputeUnavailable, Hub, SubmissionRejected, base_url
 from labcompute.compute_metrics import NodeMetrics, cgroup_job, merge_dcgm
 from labcompute.compute_service import Compute, SAMPLE_WINDOW
+from labcompute.compute_ood import dispatch
 from labcompute.core import Core, CoreError
-from labcompute.core_api import COOKIE
+from labcompute.core_api import COOKIE, NewProject, ProjectEdit, change_project, create_project
 
 
 class SlurmContract:
@@ -107,6 +109,75 @@ class TestCompute(unittest.TestCase):
         self.slurm.available=False
         with self.assertRaises(HTTPException) as exc:self.submit()
         self.assertEqual(exc.exception.status_code,503)
+
+    def test_jobs_notebooks_and_ondemand_inherit_stable_uuids_after_reindex(self):
+        self.slurm.bindings={"GPU-A":"card_a","GPU-B":"card_b"}
+        cards=[{"uuid":"GPU-A","index":0},{"uuid":"GPU-B","index":1}]
+        self.core.update_project("alice",self.id,{"preferred_device":"GPU-A"})
+        limits=Limits().launch_values()
+        job=Job(script="train.py").launch_values()
+        with patch.object(self.compute.metrics,"gpus",side_effect=lambda _:([item|{"processes":[]} for item in cards],[])):
+            self.assertEqual(self.compute.create(self.owner,self.id,"job",job,"once")["requested_gpu_uuid"],"GPU-A")
+            cards[0]["index"],cards[1]["index"]=1,0
+            result=dispatch(self.compute,"alice",{"action":"start","project":self.id,"job":{"script":"train.py"},"key":"ood"})
+            self.assertEqual(result["requested_gpu_uuid"],"GPU-A")
+            session=self.compute.create(self.owner,self.id,"jupyter",limits)
+            self.assertEqual(self.compute.spec(session)["gpu_uuid"],"GPU-A")
+            self.compute.cancel("alice",self.id,session["id"])
+            cards.pop(0)
+            self.compute.sample=None
+            for kind,values in (("job",job),("jupyter",limits)):
+                with self.assertRaises(HTTPException) as exc:self.compute.create(self.owner,self.id,kind,values)
+                self.assertEqual(exc.exception.status_code,409)
+            self.assertEqual(self.core.read_file("alice",self.id,"train.py")["content"],"print(12)")
+            self.assertEqual(self.compute.create(self.owner,self.id,"job",job|{"gpus":0})["gpus"],0)
+            automatic=self.compute.create(self.owner,self.id,"job",job|{"gpus":1})
+            self.assertEqual((automatic["gpus"],automatic["requested_gpu_uuid"]),(1,None))
+            chosen=self.compute.create(self.owner,self.id,"job",job|{"gpu_uuid":"GPU-B"})
+            self.assertEqual((chosen["gpus"],chosen["requested_gpu_uuid"]),(1,"GPU-B"))
+            self.core.update_project("alice",self.id,{"preferred_device":"cpu"})
+            self.assertEqual(self.compute.create(self.owner,self.id,"job",job,"once")["requested_gpu_uuid"],"GPU-A")
+            cards[0]["index"]=None
+            cpu=self.compute.create(self.owner,self.id,"jupyter",limits)
+            self.assertEqual((cpu["gpus"],cpu["requested_gpu_uuid"]),(0,None))
+
+    def test_legacy_integer_preference_remains_readable_until_explicitly_chosen(self):
+        with self.core.transaction() as db:
+            db.execute("UPDATE projects SET gpu=0,preferred_device=NULL WHERE id=?",(self.id,))
+            db.execute("ALTER TABLE projects DROP COLUMN preferred_device")
+        migrated=Core(self.root)
+        old=migrated.update_project("alice",self.id,{"name":"Legacy project"})
+        self.assertEqual((old["gpu"],old["preferred_device"]),(0,"legacy"))
+        job=Job(script="train.py").launch_values()
+        with self.assertRaises(HTTPException) as exc:self.compute.create(self.owner,self.id,"job",job)
+        self.assertEqual(exc.exception.status_code,409)
+        self.assertEqual(self.compute.create(self.owner,self.id,"job",job|{"gpus":0})["gpus"],0)
+        new=migrated.update_project("alice",self.id,{"preferred_device":"auto"})
+        self.assertEqual((new["gpu"],new["preferred_device"]),(None,"auto"))
+        inherited=self.compute.create(self.owner,self.id,"job",job)
+        self.assertEqual((inherited["gpus"],inherited["requested_gpu_uuid"]),(1,None))
+
+    def test_authenticated_project_and_launch_routes_apply_preference_and_explicit_overrides(self):
+        app=FastAPI()
+        app.state.core=self.core;app.state.compute=self.compute
+        token=self.core.login("alice","new-"+"y"*14,"loopback")[0]
+        request=WebRequest({"type":"http","app":app,"headers":[(b"cookie",(COOKIE+"="+token).encode())]})
+        self.slurm.bindings={"GPU-A":"a100a"}
+        reading={"uuid":"GPU-A","index":None,"processes":[]}
+        with patch.object(self.compute.metrics,"gpus",return_value=([reading],[])):
+            with self.assertRaises(CoreError):create_project(request,NewProject(name="Missing",preferred_device="GPU-absent"))
+            project=create_project(request,NewProject(name="API project",preferred_device="GPU-A"))
+            pid=project["id"];self.core.write_file("alice",pid,"train.py","print(4)")
+            self.assertEqual(start_job(pid,Job(script="train.py"),request,None)["requested_gpu_uuid"],"GPU-A")
+            self.assertEqual(start_jupyter(pid,Limits(),request,None)["requested_gpu_uuid"],"GPU-A")
+            with self.assertRaises(HTTPException) as exc:start_jupyter(pid,Limits(gpus=0),request,None)
+            self.assertEqual(exc.exception.status_code,409)
+            result=change_project(request,pid,ProjectEdit(preferred_device="auto"))
+            self.assertEqual(result["preferred_device"],"auto")
+            auto=start_job(pid,Job(script="train.py"),request,None)
+            self.assertEqual((auto["gpus"],auto["requested_gpu_uuid"]),(1,None))
+            cpu=start_job(pid,Job(script="train.py",gpus=0,gpu_uuid=None),request,None)
+            self.assertEqual((cpu["gpus"],cpu["requested_gpu_uuid"]),(0,None))
 
     def test_explicit_rejection_is_terminal_and_keys_do_not_resubmit(self):
         with patch.object(self.slurm,"call",side_effect=SubmissionRejected("invalid account")):

@@ -1,6 +1,7 @@
 import {api, projectPath, t, esc, title, btn, link, hashLink, errorBox, empty, field, input, select, val, num, humanBytes, localTime, modal, toast, external} from './live-base.js';
 
 import {openHistory} from './live-history.js';
+import {deviceOptions,preferredDevice,preferenceLabel} from './live-project.js';
 
 const terminalNames={
   COMPLETED:['已完成','Completed'],FAILED:['失败','Failed'],CANCELLED:['已取消','Cancelled'],TIMEOUT:['已超时','Timed out'],
@@ -159,10 +160,11 @@ function resourceLines(workloads,procs,usage){
   const auto=gpuJobs.filter(w=>!w.requested_gpu_uuid).reduce((n,w)=>n+Number(w.gpus),0);
   const allocation=deviceNames(workloads.flatMap(w=>w.allocated_gpu_uuids??[]),usage);
   const waiting=gpuJobs.some(w=>!pending(w)&&w.allocated_gpu_uuids==null);
+  const mismatch=gpuJobs.some(w=>w.requested_gpu_uuid&&w.allocated_gpu_uuids?.length&&!w.allocated_gpu_uuids.includes(w.requested_gpu_uuid));
   const queue=gpuJobs.some(w=>pending(w)&&!(w.allocated_gpu_uuids??[]).length);
   const observed=deviceNames([...procs.map(p=>p.uuid),...workloads.flatMap(w=>w.gpu_uuids??[])],usage);
   const request=[requested,auto?esc(t('自动分配','Automatic'))+' × '+auto:''].filter(Boolean).join(' · ')||t('仅 CPU','CPU only');
-  const assigned=[allocation,waiting?t('等待分配回执','Awaiting allocation receipt'):'',queue?t('排队等待分配','Queued for allocation'):''].filter(Boolean).join(' · ')||(gpuJobs.length?t('无已登记分配','No registered allocation'):t('未申请 GPU','No GPU requested'));
+  const assigned=[allocation,mismatch?t('回执与指定 GPU 不符','Receipt differs from requested GPU'):'',waiting?t('等待分配回执','Awaiting allocation receipt'):'',queue?t('排队等待分配','Queued for allocation'):''].filter(Boolean).join(' · ')||(gpuJobs.length?t('无已登记分配','No registered allocation'):t('未申请 GPU','No GPU requested'));
   const measuring=[observed,procs.length?t('显存','VRAM')+' '+sampledMemory(procs):'',usage.partial?t('进程采样不完整','Incomplete process sampling'):''].filter(Boolean).join(' · ')||t('未观测到 GPU 进程','No observed GPU processes');
   const line=(label,v,cls)=>'<div class="'+cls+'"><dt>'+label+'</dt><dd>'+v+'</dd></div>';
   return '<dl class="usage-lines">'+line(t('已申请','Requested'),request,'')+line(t('已分配','Allocated'),assigned,'allocation')+line(t('实测使用','Observed'),measuring,'observation')+'</dl>';
@@ -288,14 +290,13 @@ export async function refreshResources(c){
   })();
   refreshes.set(root,task);return task;
 }
-async function resourceFields(preferred){
-  const snapshot=await api('/compute'),choices=snapshot.gpu_choices??[];
-  const names=new Map((snapshot.gpus??[]).map(g=>[g.uuid,'GPU '+g.index+' · '+(g.name??g.uuid)]));
-  const prefer=(snapshot.gpus??[]).find(g=>g.index===preferred)?.uuid;
-  const devices=[['cpu','CPU'],['auto',t('由调度器分配 GPU','Let scheduler assign GPUs')],...choices.map(g=>[g.uuid,names.get(g.uuid)??g.uuid])];
+async function resourceFields(project){
+  const snapshot=await api('/compute').catch(()=>({})),devices=deviceOptions(snapshot),preference=preferredDevice(project);
+  const selected=devices.some(([id])=>id===preference)?preference:'';
+  if(!selected)devices.unshift(['',preferenceLabel(project)+' · '+t('请明确选择本次设备','Choose a device for this launch')]);
   return '<div class="live-form-grid">'+field(t('CPU 核数','CPU cores'),input('cpus',1,'number','min="1" required'))+
     field(t('内存（MiB）','Memory (MiB)'),input('memory_mb',1024,'number','min="64" required'))+
-    field(t('计算设备','Compute device'),select('device',devices,prefer&&choices.some(g=>g.uuid===prefer)?prefer:preferred==null?'cpu':'auto'))+
+    field(t('计算设备','Compute device'),select('device',devices,selected,'required'))+
     field(t('自动分配 GPU 数量','Automatic GPU count'),input('gpu_count',1,'number','min="1" max="256" required'))+
     field(t('时限（分钟）','Time limit (minutes)'),input('time_minutes',60,'number','min="1" required'))+'</div>';
 }
@@ -329,7 +330,7 @@ export async function computeAction(action,id,{project,refresh,navigate,route}){
   const url=projectPath(project.id);
   if(action==='job-new'){
     if(!project.runtime_user){modal({name:t('任务调度尚未就绪','Scheduler not ready'),fields:'<p>'+t('这个项目尚未分配 Linux 运行身份。请在 Ubuntu 节点启用项目隔离和 Slurm 后重试。','This project does not yet have a Linux runtime identity. Configure project isolation and Slurm on the Ubuntu node, then retry.')+'</p>'});return}
-    const resources=await resourceFields(project.gpu),idempotencyKey=crypto.randomUUID();
+    const resources=await resourceFields(project),idempotencyKey=crypto.randomUUID();
     modal({name:t('提交训练任务','Submit training job'),fields:field(t('项目中的脚本路径','Script path in project'),input('script',id||'','text','placeholder="train.py" required'))+
       field(t('脚本参数 · 每行一个','Script arguments · one per line'),'<textarea name="args" rows="2" placeholder="--epochs&#10;10"></textarea>')+resources,init:(_d,f)=>toggleGpu(f),onChange:toggleGpu,
       submit:t('提交到队列','Submit to queue'),onSave:async f=>{const args=val(f,'args').split(/\r?\n/).filter(Boolean);
@@ -348,7 +349,7 @@ export async function computeAction(action,id,{project,refresh,navigate,route}){
       (data.truncated?'<p>'+t('只显示最近的日志。','Showing the latest log output.')+'</p>':'')});return;
   }
   if(action==='jupyter-start'){
-    const fields=await resourceFields(project.gpu),idempotencyKey=crypto.randomUUID();
+    const fields=await resourceFields(project),idempotencyKey=crypto.randomUUID();
     modal({name:t('启动 JupyterLab','Start JupyterLab'),fields,init:(_d,f)=>toggleGpu(f),onChange:toggleGpu,submit:t('启动会话','Start session'),onSave:async f=>{
       await api(url+'/jupyter',{method:'POST',idempotencyKey,body:resourceRequest(f)});await refresh()}});return;
   }

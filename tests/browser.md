@@ -6,6 +6,10 @@
 
 资源页回归另运行 `node tests/browser-resources.cjs`。它通过正式登录表单建立会话，为同一个账号创建两个真实项目，只对浏览器的 `GET /api/compute` 返回指定采样。测试核对纯 CPU 项目、GPU 申请与实际分配、项目进程与外部进程显存、零值与未知读数，以及没有设备或作业时的页面。它还切换中英文，等待一次正常的定时采样，核对手动刷新和定时更新后的展开状态与键盘焦点。该用例验证监控数据在网页上的呈现，节点实测另见 [计算部署与验收](../deploy/compute/README.md)。
 
+项目设备首选的浏览器测试是 `node tests/browser-device-preferences.cjs`。它覆盖设备编号互换、缺少编号或绑定、旧项目设置，以及训练和 Jupyter 提交表单。测试使用受控 GPU 快照，真实节点的回执验收步骤见 [实机验收](../docs/verification.md)。
+
+文件交互另有两组正式页面测试。运行 `node tests/browser-editor-recovery.cjs` 验证编辑器冲突中的另存与重载、Windows 换行、上传后切换页面和会话过期时草稿的保留。运行 `node tests/browser-previews.cjs` 验证整页图片、日志开头与末尾、模型文件原件下载、确认删除和手机宽度布局。
+
 如果 Playwright 或浏览器使用外部安装路径，可以在当前 PowerShell 会话中指定：
 
 ```powershell

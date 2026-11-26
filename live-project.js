@@ -3,13 +3,31 @@ import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,lin
 export const kindName=k=>({robot:t('机器人仿真','Robotics'),turbine:t('机械装配','Mechanical assembly'),chips:t('视觉识别','Computer vision'),general:t('通用计算','General compute')})[k]??k;
 export const childPath=(dir,name)=>dir?dir+'/'+name:name;
 export const parentPath=path=>path.split('/').slice(0,-1).join('/');
+export const preferredDevice=p=>p.preferred_device??(p.gpu==null?'cpu':'legacy');
+export function preferenceLabel(p){
+  const device=preferredDevice(p);
+  if(device==='cpu')return 'CPU';
+  if(device==='auto')return t('自动分配 GPU','Automatic GPU allocation');
+  if(device==='legacy')return t('原 GPU 编号 ','Previous GPU index ')+p.gpu+' · '+t('待确认','Needs confirmation');
+  return device;
+}
+export function deviceOptions(snapshot){
+  const cards=new Map((snapshot.gpus??[]).map(card=>[card.uuid,card]));
+  const options=[['cpu','CPU'],['auto',t('由调度器分配 GPU','Let scheduler assign GPUs')]];
+  for(const {uuid} of snapshot.gpu_choices??[]){
+    const card=cards.get(uuid);
+    const name=[card?.index!=null?'GPU '+card.index:'',card?.name,uuid].filter(Boolean).join(' · ');
+    options.push([uuid,name]);
+  }
+  return options;
+}
 export function cover(p,feature=false){
   const art=['robot','turbine','chips'].includes(p.kind)?p.kind:'robot';
   return p.cover?.image_id?'<img class="cover-img" alt="" loading="lazy" src="'+esc(endpoint('/gallery/'+encodeURIComponent(p.cover.image_id)+'/content'))+'">':'<canvas aria-hidden="true" data-art="'+art+'"'+(feature?' data-feature':'')+'></canvas>';
 }
 const projectLink=id=>hashLink('project',{id});
 export function projectCards(list){
-  return '<div class="cards" id="projects-list">'+list.map(p=>'<a class="project-card" href="'+esc(projectLink(p.id))+'" data-search="'+esc((p.name+' '+kindName(p.kind)).toLowerCase())+'"><div class="cover">'+cover(p)+'<span class="cover-tag">'+esc(kindName(p.kind))+'</span></div><div class="cardbody"><div class="cardtitle"><h3>'+esc(p.name)+'</h3><span aria-hidden="true">→</span></div><div class="cardmeta">'+esc(Object.entries(p.env??{}).map(([k,v])=>k+' '+v).slice(0,2).join(' · ')||t('项目环境','Project environment'))+'</div><div class="cardfoot"><span>'+esc(t('首选设备','Preferred device')+' · '+(p.gpu==null?'CPU':'GPU '+p.gpu))+'</span><span>'+esc(p.owner)+'</span></div></div></a>').join('')+'</div><p data-none="projects" hidden>'+t('没有匹配的项目','No matching projects')+'</p>';
+  return '<div class="cards" id="projects-list">'+list.map(p=>'<a class="project-card" href="'+esc(projectLink(p.id))+'" data-search="'+esc((p.name+' '+kindName(p.kind)).toLowerCase())+'"><div class="cover">'+cover(p)+'<span class="cover-tag">'+esc(kindName(p.kind))+'</span></div><div class="cardbody"><div class="cardtitle"><h3>'+esc(p.name)+'</h3><span aria-hidden="true">→</span></div><div class="cardmeta">'+esc(Object.entries(p.env??{}).map(([k,v])=>k+' '+v).slice(0,2).join(' · ')||t('项目环境','Project environment'))+'</div><div class="cardfoot"><span>'+esc(t('首选设备','Preferred device')+' · '+preferenceLabel(p))+'</span><span>'+esc(p.owner)+'</span></div></div></a>').join('')+'</div><p data-none="projects" hidden>'+t('没有匹配的项目','No matching projects')+'</p>';
 }
 export function projectsView(ctx){
   return title(t('我的项目','My projects'),'',btn('project-new',t('创建项目','Create project'),'',true))+
@@ -29,13 +47,15 @@ export async function filesView(p,path,signal){
 export async function projectAction(k,ctx){
   const {project,route,navigate,refresh}=ctx;
   if(k==='project-new'){
-    const result=await Promise.allSettled([api('/packages'),api('/gallery'),api('/compute'),runtimeCatalog(ctx.signal)]);
-    const [pkgs,images,gpus]=['packages','images','gpus'].map((key,i)=>result[i].status==='fulfilled'?(result[i].value[key]??[]):[]);
+    const result=await Promise.allSettled([api('/packages',{query:{scope:'shared'}}),api('/gallery',{query:{scope:'shared'}}),api('/compute'),runtimeCatalog(ctx.signal)]);
+    const [pkgs,images]=['packages','images'].map((key,i)=>result[i].status==='fulfilled'?(result[i].value[key]??[]):[]);
+    const snapshot=result[2].status==='fulfilled'?result[2].value:{};
+    const devices=snapshot.capabilities?.project_device_preferences?deviceOptions(snapshot):[['cpu','CPU']];
     const catalog=result[3].status==='fulfilled'?result[3].value:{default:'default',runtimes:[{id:'default'}]};
     const fields=field(t('项目名称','Project name'),input('name','','text','required maxlength="64" autocomplete="off"'))+
       field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),'general'))+
       field(t('Python 解释器','Python interpreter'),select('runtime_id',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),catalog.default))+
-      '<div class="live-form-grid">'+field(t('首选计算设备','Preferred device'),select('gpu',[['','CPU'],...gpus.map(g=>[g.index,'GPU '+g.index+' · '+(g.name??'')])],''))+
+      '<div class="live-form-grid">'+field(t('首选计算设备','Preferred device'),select('preferred_device',devices,'cpu'))+
       field(t('公共环境版本','Shared package version'),select('package_id',[['',t('稍后选择','Choose later')],...pkgs.filter(x=>x.scope==='shared').map(x=>[x.id,x.name+' '+x.version])],''))+'</div>'+
       field(t('项目封面','Project cover'),select('cover',[['',t('项目默认封面','Default project cover')],...images.filter(x=>x.scope==='shared').map(x=>[x.id,x.label]),['__upload',t('上传自己的图片','Upload a custom image')]],''))+
       '<div data-custom hidden>'+field(t('图片文件','Image file'),'<input name="custom" type="file" accept="image/jpeg,image/png,image/webp" disabled required>')+'</div>'+
@@ -43,8 +63,8 @@ export async function projectAction(k,ctx){
     modal({name:t('创建项目','Create project'),fields,submit:t('创建项目','Create project'),onChange:f=>{
       const custom=val(f,'cover')==='__upload';f.querySelector('[data-custom]').hidden=!custom;f.elements.custom.disabled=!custom;
     },onSave:async f=>{
-      const requested=val(f,'cover'),coverId=requested==='__upload'?'':requested,gpu=val(f,'gpu'),pkg=val(f,'package_id');
-      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),gpu:gpu===''?null:Number(gpu),cover:coverId?{image_id:coverId}:null}});
+      const requested=val(f,'cover'),coverId=requested==='__upload'?'':requested,pkg=val(f,'package_id');
+      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),...(val(f,'preferred_device')==='cpu'?{}:{preferred_device:val(f,'preferred_device')}),cover:coverId?{image_id:coverId}:null}});
       const errors=[];
       if(requested==='__upload')try{
         const file=f.elements.custom.files[0],item=await api('/gallery/upload',{method:'POST',query:{scope:'project',project_id:p.id,filename:file.name,label:file.name},raw:file});
@@ -57,12 +77,13 @@ export async function projectAction(k,ctx){
     }});return;
   }
   if(k==='project-settings'){
-    const snap=await api('/compute',{signal:ctx.signal}),devices=[['','CPU'],...(snap.gpus??[]).map(g=>[g.index,'GPU '+g.index+' · '+(g.name??'')])];
-    if(project.gpu!=null&&!devices.some(([id])=>id===project.gpu))devices.push([project.gpu,'GPU '+project.gpu+' · '+t('暂无采样','No current sample')]);
+    const snap=await api('/compute',{signal:ctx.signal}).catch(()=>({})),current=preferredDevice(project);
+    const devices=project.preferred_device!=null||snap.capabilities?.project_device_preferences?deviceOptions(snap):[[current,preferenceLabel(project)]];
+    if(!devices.some(([id])=>id===current))devices.unshift([current,preferenceLabel(project)+(current==='legacy'?'':' · '+t('当前不可调度','Currently unavailable'))]);
     modal({name:t('项目设置','Project settings'),fields:field(t('项目名称','Project name'),input('name',project.name,'text','required maxlength="64"'))+
       field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),project.kind))+
-      field(t('首选计算设备','Preferred device'),select('gpu',devices,project.gpu??'')),onSave:async f=>{const gpu=val(f,'gpu');
-        await api(projectPath(project.id),{method:'PATCH',body:{name:val(f,'name').trim(),kind:val(f,'kind'),gpu:gpu===''?null:Number(gpu)}});await refresh()}});return;
+      field(t('首选计算设备','Preferred device'),select('preferred_device',devices,current)),onSave:async f=>{const device=val(f,'preferred_device');
+        await api(projectPath(project.id),{method:'PATCH',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(device===current?{}:{preferred_device:device})}});await refresh()}});return;
   }
   const dir=route.p.get('dir')??'';
   if(k==='file-new'){navigate('editor',{id:project.id,dir,new:'1'});return}

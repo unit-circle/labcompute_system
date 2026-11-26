@@ -26,12 +26,20 @@ def dispatch(compute, username, request):
         return [{"id":p["id"],"name":p["name"]} for p in compute.core.projects(username)]
     if not isinstance(pid,str):
         raise HTTPException(422,"Missing project")
+    if action=="devices":
+        project=compute.core.project(username,pid)
+        try:
+            choices=[c["uuid"] for c in compute.dashboard(person)["gpu_choices"]]
+        except (ComputeUnavailable,ServiceReply):
+            choices=[]
+        return {"preferred_device":project["preferred_device"],"gpu":project["gpu"],
+                "choices":choices}
     if action=="jobs":return compute.jobs(username,pid)
     if action=="start":
         data=Job.model_validate(request.get("job"))
         if any(len(a)>1024 or "\0" in a for a in data.args):
             raise HTTPException(422,"Invalid script argument")
-        return compute.public(compute.create(person,pid,"job",data.model_dump(),launch_key(request.get("key"))))
+        return compute.public(compute.create(person,pid,"job",data.launch_values(),launch_key(request.get("key"))))
     if action=="cancel":
         return compute.cancel(username,pid,request.get("workload"))
     raise HTTPException(400,"Unknown queue operation")

@@ -65,6 +65,22 @@ a.btn.primary:hover{background:var(--primary-hover);color:var(--btn-ink)}
 .live-entry{border-top:1px solid var(--line);padding:14px 0}.live-entry>.actions{margin-top:9px}
 .kv-detail{display:inline-block;margin-inline-end:10px}
 .cover-tile{padding:0;overflow:hidden}.cover-tile>img{width:100%;height:168px;object-fit:cover}.cover-tile>div{padding:15px}
+.file-preview{grid-template-rows:auto auto minmax(0,1fr) auto}.file-preview .editor-footer{grid-row:4}
+.file-preview .editor-header{flex-wrap:wrap}
+.file-preview .editor-header h1{position:static;clip-path:none;width:auto;min-width:0;overflow-wrap:anywhere}
+@media(max-width:720px){.file-preview .editor-header h1{order:1;flex-basis:100%}}
+.preview-meta{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:5px 18px;padding:12px clamp(12px,2.3vw,36px);background:var(--raised);border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.preview-meta span:first-child{font-weight:800;color:var(--resource-ink)}
+.preview-meta .mono{font-size:15px;color:var(--soft)}
+.preview-content{min-height:0;overflow:auto;padding:clamp(14px,2vw,32px)}
+.preview-raster{display:block;max-width:100%;max-height:100%;margin:auto;object-fit:contain}
+.preview-hint{font-weight:680;font-size:17px;color:var(--soft);margin:0 0 16px}
+.preview-toolbar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin:0 0 12px}
+.preview-toolbar .preview-hint{margin:0}
+.preview-toolbar [role=group]{display:flex;gap:5px}
+.preview-toolbar [aria-pressed=true]{color:var(--btn-ink);background:var(--accent)}
+.preview-content:has(.preview-toolbar){display:flex;min-width:0;flex-direction:column}
+.preview-content pre{min-height:0;margin:0;padding:14px;max-width:100%;overflow:auto;font:550 17px/1.6 var(--mono);background:var(--panel);border:1px solid var(--line);border-radius:9px}
 .editor-sideaction{font:700 14px/1.3 var(--font);color:var(--control);text-decoration:none}.editor-sideaction:hover{color:var(--accent)}
 .live-login{max-width:1180px;margin:auto;padding:28px clamp(16px,4vw,48px)}
 .login-top{display:flex;align-items:center;justify-content:space-between}.live-login-wrap{display:grid;grid-template-columns:1.2fr 1fr;overflow:hidden;border-radius:18px;border:1px solid var(--line);margin:clamp(60px,12vh,150px) auto 20px;background:var(--panel)}

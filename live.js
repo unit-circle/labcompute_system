@@ -1,7 +1,7 @@
 import {prefs,applyAppearance} from './appearance.js';
 import {mountArt} from './art.js';
 import {api,endpoint,projectPath,t,esc,title,btn,link,hashLink,empty,errorBox,field,input,modal,modalActive,closeModal,toast,roleName,controls,paint} from './live-base.js';
-import {projectsView,projectCards,filesView,cover,kindName,projectAction,parentPath} from './live-project.js';
+import {projectsView,projectCards,filesView,cover,kindName,projectAction,parentPath,preferenceLabel} from './live-project.js';
 import {openEditor,renderLiveEditor,editorInput,editorAction,editorPath,dirty,clearDraft} from './live-editor.js';
 import {resourceView,refreshResources,jobsView,jupyterView,computeAction,dashboardMetrics} from './live-compute.js';
 import {packageView,galleryView,assetsAction} from './live-assets.js';
@@ -85,7 +85,7 @@ async function projectView(c){
   let panel;
   try{panel=await renderTab()}catch(e){c.signal.throwIfAborted();panel=errorBox(e.message)+btn('refresh',t('重试','Retry'))}
   return '<a class="backlink" href="#projects">← '+t('我的项目','My projects')+'</a>'+title(p.name,p.display_path??p.path??'',btn('project-settings',t('项目设置','Project settings'))+btn('project-cover',t('更换封面','Change cover')))+
-    '<div class="detail-info"><span>'+esc(kindName(p.kind))+'</span><span>'+esc(p.gpu==null?'CPU':'GPU '+p.gpu)+'</span><span>'+esc(p.owner)+'</span></div>'+
+    '<div class="detail-info"><span>'+esc(kindName(p.kind))+'</span><span>'+esc(preferenceLabel(p))+'</span><span>'+esc(p.owner)+'</span></div>'+
     '<nav class="tabs" aria-label="'+t('项目导航','Project navigation')+'">'+tabs().map(([id,label])=>'<a href="'+esc(hashLink('project',{id:p.id,tab:id}))+'" class="'+(tab===id?'current':'')+'" '+(tab===id?'aria-current="page"':'')+'>'+esc(label)+'</a>').join('')+'</nav><section class="surface">'+panel+'</section>';
 }
 function isResourcePage(c){return c?.route.view==='resources'||c?.route.view==='project'&&c.route.p.get('tab')==='resources'}
@@ -119,7 +119,9 @@ async function loadRoute(quiet=false){
   }
   const run=++serial;clearTimeout(poll);request?.abort();request=new AbortController();
   const signal=request.signal,route=currentRoute(),restoreDetails=quiet?[...shell.querySelectorAll('details')].map(x=>x.open):null;
-  const c={user,route,signal,navigate,refresh,projects:[],project:null};
+  const routeHash=location.hash;
+  const c={user,route,signal,navigate,projects:[],project:null,
+    refresh:()=>{if(!signal.aborted&&location.hash===routeHash)return refresh()}};
   if(!quiet){
     shell.innerHTML=shellFrame(route,'<p role="status" class="live-loading">'+t('正在读取…','Loading…')+'</p>');paint();
     shell.setAttribute('aria-busy','true');
@@ -275,7 +277,7 @@ document.addEventListener('submit',async e=>{
   finally{loginBusy=false;button.disabled=false}
 });
 document.addEventListener('keydown',e=>{
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&editorPath()){e.preventDefault();void editorAction('editorsave',navigate)}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&editorPath()){e.preventDefault();if(!modalActive())void editorAction('editorsave',navigate)}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&user&&ctx&&!modalActive()&&!editorPath()){e.preventDefault();searchWorkspace()}
   if(e.key==='Escape'&&menu){menu=false;document.body.classList.remove('menu-open')}
 });

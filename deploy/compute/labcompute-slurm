@@ -8,6 +8,7 @@ import shlex
 import stat
 import subprocess
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
@@ -171,6 +172,15 @@ def checked_mount(raw):
     return path
 
 
+def verify_allocation(job,username,expected,submitted,registry=Path("/run/labcompute-allocations")):
+    require(isinstance(job,str) and job.isdecimal() and re.fullmatch(r"GPU-[A-Za-z0-9-]{1,64}",expected))
+    receipt=trusted(registry/(job+".json"))
+    require(receipt.is_file())
+    entry=json.loads(receipt.read_text("utf-8"))
+    require(entry["scheduler_id"]==job and entry["runtime_user"]==username and
+            entry["allocated_at"]>=submitted-1 and entry["uuids"]==[expected])
+
+
 def launch(cfg, username, payload, spool, env_for_hub=None):
     verify_privacy()
     ident=workload_id(payload["id"])
@@ -204,11 +214,15 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
         sbatch.append("--partition="+cfg["partition"])
     require(isinstance(cfg.get("node"),str) and re.fullmatch(r"[A-Za-z0-9_.-]+",cfg["node"]))
     sbatch.append("--nodelist="+cfg["node"])
+    gpu_uuid=payload.get("gpu_uuid")
+    if gpu_uuid:
+        require(gpus==1 and re.fullmatch(r"GPU-[A-Za-z0-9-]{1,64}",gpu_uuid))
     if gpus:
-        gpu_uuid=payload.get("gpu_uuid")
         if gpu_uuid:
-            gres=cfg.get("gpu_bindings",{}).get(gpu_uuid)
+            mapping=cfg.get("gpu_bindings",{})
+            gres=mapping.get(gpu_uuid)
             require(gpus==1 and isinstance(gres,str) and re.fullmatch(r"[A-Za-z0-9_.-]+",gres))
+            require(sum(isinstance(v,str) and v.lower()==gres.lower() for v in mapping.values())==1)
             sbatch.append("--gres=gpu:"+gres+":1")
         else:
             sbatch.append("--gres=gpu:"+str(gpus))
@@ -237,7 +251,11 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
     # sbatch sees only the explicit env dict below. Named --export lists implicitly load
     # the runtime user's login environment and may hold jobs for non-login project uids.
     sbatch.append("--export=ALL")
-    body="#!/bin/sh\nset -eu\numask 0007\nexec "+shlex.join(cmd)+"\n"
+    body="#!/bin/sh\nset -eu\numask 0007\n"
+    if gpu_uuid:
+        check=[str(trusted(Path(__file__).resolve())),"verify-allocation",gpu_uuid,str(int(time.time()))]
+        body+=shlex.join(check)+"\n"
+    body+="exec "+shlex.join(cmd)+"\n"
     try:
         reply=run(sbatch,data=body.encode("utf-8"),env=env)
     except subprocess.CalledProcessError as exc:
@@ -345,6 +363,13 @@ def main(action, payload):
 
 
 if __name__=="__main__":
+    if len(sys.argv)==4 and sys.argv[1]=="verify-allocation":
+        import pwd
+        try:
+            verify_allocation(os.environ.get("SLURM_JOB_ID"),pwd.getpwuid(os.getuid()).pw_name,sys.argv[2],int(sys.argv[3]))
+        except (KeyError,TypeError,ValueError,OSError):
+            sys.exit("LabCompute: the allocation receipt did not confirm the requested GPU UUID. The workload was not started.")
+        sys.exit(0)
     try:
         require(len(sys.argv)==2)
         raw=sys.stdin.buffer.read(262145);require(len(raw)<=262144)

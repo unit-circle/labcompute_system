@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
 from .core import Core, CoreError, SESSION_TTL, TEXT_LIMIT
+from .file_preview import describe_file
 
 router = APIRouter()
 COOKIE = "labcompute_session"
@@ -58,6 +59,7 @@ class NewProject(Payload):
     runtime_id: str = Field(default="default", min_length=1, max_length=64)
     kind: str = "general"
     gpu: int | None = Field(default=None, ge=0, lt=4096)
+    preferred_device: str | None = Field(default=None, max_length=68)
     env: dict[str, str] = Field(default_factory=dict)
     cover: dict[str, Any] | None = None
 
@@ -66,6 +68,7 @@ class ProjectEdit(Payload):
     name: str | None = Field(default=None, min_length=1, max_length=64)
     kind: str | None = None
     gpu: int | None = Field(default=None, ge=0, lt=4096)
+    preferred_device: str | None = Field(default=None, max_length=68)
     env: dict[str, str] | None = None
     cover: dict[str, Any] | None = None
 
@@ -143,7 +146,16 @@ def list_projects(request: Request):
 
 @router.post("/projects", status_code=201)
 def create_project(request: Request, body: NewProject):
-    return core(request).create_project(actor(request)["id"], **body.model_dump())
+    user=actor(request)
+    check_device(request,user,body.preferred_device)
+    return core(request).create_project(user["id"], **body.model_dump())
+
+
+def check_device(request,user,device):
+    if isinstance(device,str) and device.startswith("GPU-"):
+        compute=getattr(request.app.state,"compute",None)
+        if not compute or not any(entry["uuid"]==device for entry in compute.dashboard(user)["gpu_choices"]):
+            raise CoreError(422,"This GPU is currently unavailable for individual scheduling")
 
 
 @router.get("/projects/{project_id}")
@@ -153,7 +165,10 @@ def project(request: Request, project_id: str):
 
 @router.patch("/projects/{project_id}")
 def change_project(request: Request, project_id: str, body: ProjectEdit):
-    return core(request).update_project(actor(request)["id"], project_id, body.model_dump(exclude_unset=True))
+    user=actor(request)
+    if body.preferred_device and core(request).project(user["id"],project_id)["preferred_device"]!=body.preferred_device:
+        check_device(request,user,body.preferred_device)
+    return core(request).update_project(user["id"], project_id, body.model_dump(exclude_unset=True))
 
 
 @router.get("/projects/{project_id}/files")
@@ -167,9 +182,15 @@ def mkdir(request: Request, project_id: str, body: Folder):
 
 
 @router.get("/projects/{project_id}/file")
-def read_file(request: Request, project_id: str, path: str, response: Response):
-    result = core(request).read_file(actor(request)["id"], project_id, path)
-    response.headers["ETag"] = '"' + result["etag"] + '"'
+def read_file(request: Request, project_id: str, path: str, response: Response, preview: bool = False):
+    service, owner = core(request), actor(request)["id"]
+    if preview:
+        with service.open_download(owner, project_id, path) as stream:
+            result = describe_file(stream, path)
+    else:
+        result = service.read_file(owner, project_id, path)
+    if "etag" in result:
+        response.headers["ETag"] = '"' + result["etag"] + '"'
     return result
 
 

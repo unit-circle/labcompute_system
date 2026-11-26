@@ -79,15 +79,28 @@ def secret_file(env_name):
     return Path(value).read_text("utf-8").strip()
 
 
+def unique_bindings(config):
+    if not isinstance(config,dict):return {}
+    counts={}
+    for gres in config.values():
+        if isinstance(gres,str):counts[gres.lower()]=counts.get(gres.lower(),0)+1
+    return {uuid:gres for uuid,gres in config.items() if isinstance(uuid,str) and re.fullmatch(r"GPU-[A-Za-z0-9-]{1,64}",uuid)
+            and isinstance(gres,str) and re.fullmatch(r"[A-Za-z0-9_.-]+",gres) and counts[gres.lower()]==1}
+
+
 class Slurm:
     def __init__(self):
         self.helper = os.environ.get("LABCOMPUTE_SLURM_HELPER", "/usr/local/libexec/labcompute-slurm")
         self.enabled = os.environ.get("LABCOMPUTE_SLURM_ENABLED") == "1"
-        self.bindings = {}
-        if self.enabled:
+
+    @property
+    def bindings(self):
+        if not self.enabled:return {}
+        try:
             path=Path("/etc/labcompute/compute-runtime.json")
-            if path.is_file():
-                self.bindings=json.loads(path.read_text("utf-8")).get("gpu_bindings",{})
+            return unique_bindings(json.loads(path.read_text("utf-8")).get("gpu_bindings"))
+        except (OSError,ValueError,AttributeError):
+            return {}
 
     @property
     def available(self):

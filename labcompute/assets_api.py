@@ -4,6 +4,7 @@ import shutil
 import tempfile
 from contextlib import closing
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -31,24 +32,24 @@ class Label(BaseModel):
     label: str
 
 
-def listing(request,kind,project):
+def listing(request,kind,project,scope):
     owner,store=actor(request)['id'],core(request)
     with closing(store.connect()) as db:
-        rows=assets.visible(db,owner,kind,project)
+        rows=assets.visible(db,owner,kind,project,shared_only=scope=='shared')
         if kind=='image':
             return {'images':[assets.describe(r) for r in rows]}
         return {'packages':[assets.describe(r) for r in rows],
-                'selected':[a['id'] for a in assets.selected(db,project)] if project else []}
+                'selected':[a['id'] for a in assets.selected(db,project) if scope!='shared' or a['scope']=='shared'] if project else []}
 
 
 @router.get('/packages')
-def packages(request:Request,project_id:str|None=None):
-    return listing(request,'package',project_id)
+def packages(request:Request,project_id:str|None=None,scope:Literal['shared']|None=None):
+    return listing(request,'package',project_id,scope)
 
 
 @router.get('/gallery')
-def gallery(request:Request,project_id:str|None=None):
-    return listing(request,'image',project_id)
+def gallery(request:Request,project_id:str|None=None,scope:Literal['shared']|None=None):
+    return listing(request,'image',project_id,scope)
 
 
 async def receive(request,scope,project,kind,filename,source,label='',url=None):
@@ -64,6 +65,7 @@ async def _receive(request,scope,project,kind,filename,source,label,url):
     root=assets.storage(store)
     with closing(store.connect()) as db:
         assets.authorize(db,uid,scope,project)
+        revision=assets.current_selection_revision(db) if kind=='package' and scope=='project' else None
     limit=int(os.getenv('LABCOMPUTE_MAX_PACKAGE_BYTES',str(8*1024**3))) if kind=='package' else 16*1024**2
     reserve=int(os.getenv('LABCOMPUTE_DISK_RESERVE_BYTES',str(256*1024**2)))
     headroom=shutil.disk_usage(root).free-reserve
@@ -98,8 +100,11 @@ async def _receive(request,scope,project,kind,filename,source,label,url):
     answer={'package':record,'applied':False,'preparation_error':None}
     if scope=='project':
         try:
-            await run_in_threadpool(assets.apply_package,store,uid,project,record['id'])
+            await run_in_threadpool(assets.apply_package,store,uid,project,record['id'],started_at_revision=revision)
             answer['applied']=True
+        except assets.SelectionChanged as error:
+            answer['preparation_error']=error.detail
+            answer['selection_changed']=True
         except HTTPException as error:
             if error.status_code not in (409,413,422,429,503,507):
                 raise
