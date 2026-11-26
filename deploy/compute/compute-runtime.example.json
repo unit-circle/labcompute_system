@@ -1,10 +1,11 @@
 {
-  "data_root": "/var/lib/labcompute",
+  "data_root": "/data/labcompute",
   "cluster": "labcompute",
   "account": "research",
   "partition": "research",
   "node": "nf5468m6",
   "image": "/var/lib/labcompute-images/research.sif",
+  "runtimes": {},
   "apptainer": "/usr/bin/apptainer",
   "spool": "/var/spool/labcompute-jobs",
   "gpu_bindings": {},

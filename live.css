@@ -82,3 +82,23 @@ a.btn.primary:hover{background:var(--primary-hover);color:var(--btn-ink)}
 @media(max-width:850px){.topbar .live-mobile{display:grid}}
 @media(max-width:630px){.live-admin-grid,.live-form-grid,.live-login-wrap{grid-template-columns:1fr}.login-illustration{min-height:150px}.live-login-wrap{margin-top:34px}.live-welcome{grid-template-columns:1fr}.welcome-art{min-height:125px}.sectionhead:has(.actions),.pagehead{flex-wrap:wrap}.pagehead h1{overflow-wrap:anywhere}.row-major{flex-basis:60%}.live-row .actions{margin-left:0}.live-path{width:100%}.live-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.tabs a{font-size:15px}.editor-footer{flex-wrap:wrap}.file-head .actions .btn{font-size:15px;min-height:38px}.live-section,.live-card{padding:13px}.cover-tile{padding:0}.login-form{padding:20px}}
 @media(prefers-reduced-motion:reduce){.live-shortcuts .live-card:hover{transform:none}}
+
+/* Keep project identity, scheduler decisions and real device measurements visible together. */
+[data-resource-monitor]{min-width:0}
+[data-resource-monitor] .live-gpus{grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr));align-items:start}
+.device-head,.project-usage>header{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.device-head .live-kicker{font:820 18px/1.5 var(--mono);color:var(--resource-ink)}
+.gpu-card>h3{margin:8px 0 0}.gpu-card>h4{margin:18px 0 8px;font:800 17px/1.4 var(--font)}
+.usage-tag{display:inline-flex;align-items:center;max-width:100%;padding:3px 8px;border:1px solid var(--line);border-radius:7px;background:var(--raised);color:var(--control);font:760 14px/1.4 var(--font);overflow-wrap:anywhere}
+.usage-tag.observed{background:var(--healthy-bg);color:var(--success)}.usage-tag.allocated{background:var(--selected);color:var(--selected-ink)}.usage-tag.caution,.sample-warning{color:var(--warn)}
+.usage-list,.process-list{list-style:none;padding:0;margin:0}.usage-list>li,.process-list>li{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;border-top:1px solid var(--line);padding:9px 0}
+.usage-identity{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}.usage-identity strong{font:800 17px/1.4 var(--font)}.usage-identity small,.usage-note,.usage-muted{color:var(--soft);font:700 14px/1.5 var(--font)}
+.usage-states{display:flex;flex-wrap:wrap;gap:4px}.usage-list+.usage-note,.gpu-card p.usage-note{margin:6px 0}
+.device-actions{margin:12px 0 8px}.device-detail summary{padding:5px 0}.process-list>li{font-size:14px}.process-list b{color:var(--resource-ink)}
+.usage-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.usage-facts dd{font-size:20px;color:var(--resource-ink)}.usage-facts small{display:block;font:700 13px/1.55 var(--font);color:var(--soft)}
+.usage-lines{display:grid;gap:6px;margin:12px 0 0}.usage-lines>div{display:grid;grid-template-columns:minmax(76px,max-content) minmax(0,1fr);column-gap:10px;align-items:baseline}
+.usage-lines dt{font:760 14px/1.55 var(--font);color:var(--soft)}.usage-lines dd{margin:0;font:780 15px/1.55 var(--font);overflow-wrap:anywhere}.usage-lines .observation dd{color:var(--resource-ink)}
+.usage-uuid{overflow-wrap:anywhere}.project-usage h3,.project-usage header p{margin:0;overflow-wrap:anywhere}.usage-section>h3{margin:22px 0 6px}.workload-table .usage-lines{margin:0}.workload-table td{vertical-align:top}.workload-table td>strong,.workload-table td>small{display:block}
+.workload-table th:last-child{min-width:235px}.workload-table td b{color:var(--resource-ink)}.usage-refresh-error:empty{display:none}.usage-refresh-error:not(:empty){border-inline-start:3px solid var(--warn);padding:10px 14px;font-weight:720;margin-bottom:12px;background:var(--panel)}
+@media(max-width:630px){[data-resource-monitor] .gpu-card{padding:15px}.usage-lines>div{grid-template-columns:minmax(56px,max-content) minmax(0,1fr)}.workload-table{max-width:100%;overflow-x:auto}}
+.usage-vram-label{margin-top:12px;color:var(--soft);font:750 14px/1.4 var(--font)}

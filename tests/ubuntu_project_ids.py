@@ -185,7 +185,7 @@ def root_phase():
         SUDOERS.chmod(0o440)
         call(["/usr/sbin/visudo","-cf",SUDOERS])
         (sandbox/"labcompute").mkdir(mode=0o755)
-        for module in ("core.py", "environments.py"):
+        for module in ("core.py", "runtimes.py", "environments.py"):
             shutil.copy(src / "labcompute" / module, sandbox / "labcompute" / module)
         (sandbox/"labcompute/__init__.py").touch()
         script=sandbox/"smoke.py"

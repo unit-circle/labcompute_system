@@ -163,6 +163,7 @@ class PortalSlurmSpawner(SlurmSpawner):
         self.lc_launch={"id":ident,"uid":spec["runtime_user"],"created_at":datetime.now(timezone.utc).isoformat()}
         spec["singleuser_env"]={k:v for k,v in Spawner.get_env(self).items() if k.startswith("JUPYTERHUB_")}
         reply=await self.helper("hub-submit",spec)
+        if reply.get("error")=="runtime_configuration":raise RuntimeError("The registered Python runtime or its execution image is unavailable")
         if reply.get("error"):raise RuntimeError("Slurm refused this notebook launch; check the project and private accounting configuration")
         self.job_id=str(reply["scheduler_id"])
         return self.job_id

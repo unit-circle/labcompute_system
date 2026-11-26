@@ -1,5 +1,6 @@
 #!/usr/bin/python3 -I
 """Execute only as the provisioned project uid. Installed root-owned, not setuid."""
+import importlib.util
 import json
 import os
 import re
@@ -12,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 CONFIG = Path("/etc/labcompute/compute-runtime.json")
+RUNTIME_MODULE = Path("/usr/local/libexec/labcompute-runtimes.py")
 SAFE = {"PATH":"/usr/bin:/bin","LC_ALL":"C"}
 MAX = 64 * 1024
 TERMINAL = {"COMPLETED","FAILED","CANCELLED","TIMEOUT","OUT_OF_MEMORY","NODE_FAIL","PREEMPTED","BOOT_FAIL","DEADLINE","REVOKED","SPECIAL_EXIT"}
@@ -38,6 +40,44 @@ def run(argv, *, data=None, env=None, timeout=7):
 
 class PrivacySettingsError(ValueError):
     """The controller and accounting service must both confirm private accounting before launch."""
+
+
+class RuntimeBindingError(ValueError):
+    """The registered execution image or its profile is unavailable or has changed."""
+
+
+def site_runtime(ident):
+    location=trusted(RUNTIME_MODULE)
+    require(location.is_file())
+    spec=importlib.util.spec_from_file_location("labcompute_site_runtimes",location)
+    module=importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.resolve_runtime(ident,production=True)
+
+
+def runtime_image(payload):
+    try:
+        ident=payload["runtime_id"]
+        fingerprint=payload["runtime_fingerprint"]
+        require(isinstance(fingerprint,str) and re.fullmatch(r"[0-9a-f]{64}",fingerprint))
+        profile=site_runtime(ident)
+        require(profile["id"]==ident and profile["fingerprint"]==fingerprint)
+        image=trusted(profile["image"])
+        require(image.is_file())
+        return image,profile["python"]
+    except (ImportError,OSError,KeyError,TypeError,ValueError):
+        raise RuntimeBindingError() from None
+
+
+# Run in the selected SIF, with no project imports, before starting Python or Jupyter.
+# Old deployments may have an unversioned default; named profiles always specify a version.
+CHECK_PYTHON = """import os, sys
+expected = tuple(map(int, sys.argv[1].split('.')))
+actual = sys.version_info[:len(expected)]
+if actual != expected:
+    sys.exit('LabCompute: runtime expects Python ' + sys.argv[1] + ', image provides ' + sys.version.split()[0])
+os.execvp(sys.argv[2], sys.argv[2:])
+"""
 
 
 def accounting_privacy(controller, database):
@@ -141,9 +181,9 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
     directory=checked_mount(payload["directory"])
     root=Path(cfg["data_root"])
     require(directory==root/"users"/owner/project)
-    image=trusted(cfg["image"])
+    image,python_version=runtime_image(payload)
     executable=trusted(cfg.get("apptainer","/usr/bin/apptainer"))
-    require(image.is_file() and executable.is_file() and os.access(executable,os.X_OK))
+    require(executable.is_file() and os.access(executable,os.X_OK))
     # Paths are deployment-owned, not selected by the browser. Mount immutable env snapshots read-only.
     mounts=["--bind",str(directory)+":/workspace:rw"]
     env_dirs=[]
@@ -177,11 +217,14 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
     if env_dirs:
         cmd+=["--env","PYTHONPATH="+":".join(env_dirs)]
     if gpus:cmd+=["--nv"]
+    cmd+=[str(image),"/usr/bin/env"]
+    if python_version:
+        cmd+=["python3","-I","-S","-c",CHECK_PYTHON,python_version]
     env=SAFE.copy()
     if payload["kind"]=="job":
         args=payload.get("args",[])
         require(isinstance(args,list) and len(args)<=64 and all(isinstance(x,str) and "\x00" not in x and len(x)<=1024 for x in args))
-        cmd+=[str(image),"/usr/bin/env","python3","-s",checked_script(payload["script"]),*args]
+        cmd+=["python3","-s",checked_script(payload["script"]),*args]
     else:
         require(payload["kind"]=="jupyter" and isinstance(env_for_hub,dict))
         # Only the scoped single-user environment is forwarded. Never persist tokens in script/log/registry.
@@ -189,7 +232,7 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
             require(isinstance(key,str) and re.fullmatch(r"JUPYTERHUB_[A-Z0-9_]+",key))
             require(isinstance(value,str) and len(value)<=16384 and "\x00" not in value)
             env["APPTAINERENV_"+key]=value
-        cmd+=[str(image),"/usr/bin/env","batchspawner-singleuser","jupyterhub-singleuser",
+        cmd+=["batchspawner-singleuser","jupyterhub-singleuser",
               "--ServerApp.root_dir=/workspace","--ServerApp.default_url=/lab"]
     # sbatch sees only the explicit env dict below. Named --export lists implicitly load
     # the runtime user's login environment and may hold jobs for non-login project uids.
@@ -217,8 +260,11 @@ def main(action, payload):
     require(os.getuid()!=0 and re.fullmatch(r"lc[0-9a-f]{24}",username))
     cfg=json.loads(trusted(CONFIG).read_text("utf-8"))
     if action=="preflight":
-        try:verify_privacy()
+        try:
+            verify_privacy()
+            runtime_image(payload)
         except PrivacySettingsError:return {"error":"privacy_configuration"}
+        except RuntimeBindingError:return {"error":"runtime_configuration"}
         return {"ok":True}
     spool=spool_directory(cfg,username)
     if action=="query":
@@ -288,6 +334,9 @@ def main(action, payload):
         except PrivacySettingsError:
             save("rejected")
             return {"error":"privacy_configuration"}
+        except RuntimeBindingError:
+            save("rejected")
+            return {"error":"runtime_configuration"}
         except (ValueError,KeyError,TypeError,OSError):
             save("rejected")
             return {"error":"submission_rejected"}

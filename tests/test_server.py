@@ -1,7 +1,10 @@
 """HTTP integration checks use a fresh database, actual loopback transport and independent sessions."""
 import base64
+import hashlib
+import http.client
 import io
 import json
+import os
 import secrets
 import socket
 import tempfile
@@ -12,14 +15,14 @@ import zipfile
 from contextlib import closing
 from http.cookiejar import CookieJar
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 
 import uvicorn
 
-from labcompute.assets import runtime_paths
+from labcompute.assets import runtime_paths, storage
 from labcompute.server import create_app
 
 
@@ -186,6 +189,61 @@ class TestPortal(unittest.TestCase):
         self.member.call('DELETE','/api/projects/'+self.project+'/packages/'+pkg['id'])
         self.assertEqual(runtime_paths(self.app.state.core,'member_one',self.project),[])
 
+    def test_portal_and_queue_can_upgrade_a_retained_environment_together(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from labcompute.assets import init_assets
+        from labcompute.core import Core
+
+        with tempfile.TemporaryDirectory() as root:
+            core = Core(root)
+            core.bootstrap_owner('researcher', secrets.token_urlsafe(24))
+            project = core.create_project('researcher', name='Old environment')['id']
+            cached = core.libraries / 'shared' / 'old-cache'
+            cached.mkdir(parents=True)
+            with core.transaction() as db:
+                db.execute('CREATE TABLE resolved_environments(project_id TEXT PRIMARY KEY, directory TEXT, public INTEGER)')
+                db.execute('INSERT INTO resolved_environments VALUES(?,?,?)', (project, cached.name, 1))
+            start = threading.Barrier(2)
+            def initialize():
+                start.wait(timeout=10)
+                init_assets(core)
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                futures = [pool.submit(initialize) for _ in range(2)]
+                for result in futures:
+                    result.result(timeout=15)
+            self.assertEqual(runtime_paths(core, 'researcher', project), [str(cached)])
+
+    def test_immutable_runtime_reaches_dependency_builder_and_blocks_drift(self):
+        from fastapi import HTTPException
+
+        with tempfile.TemporaryDirectory() as directory:
+            site = Path(directory)
+            sif = site / 'release.sif'
+            sif.write_bytes(b'site runtime registry fixture')
+            builder = 'registry.example/lab/python@sha256:'+'e'*64
+            profile = {'python': '3.12', 'image': str(sif), 'build_image': builder}
+            config = site / 'compute-runtime.json'
+            def publish(version):
+                config.write_text(json.dumps({'runtimes': {'research': {**profile, 'python': version}}}),
+                                  encoding='utf-8')
+            publish('3.12')
+            with patch.dict(os.environ, {'LABCOMPUTE_COMPUTE_CONFIG': str(config)}):
+                project = self.member.call('POST', '/api/projects',
+                                           {'name': 'Interpreter dependency contract', 'runtime_id': 'research'}, 201)
+                filename, raw = make_wheel('lc_profile_probe')
+                item = self.admin.call('POST', '/api/packages/upload?'+urlencode({'scope':'shared','filename':filename}),
+                                       raw, 201)['package']
+                endpoint = '/api/projects/'+project['id']+'/packages'
+                with patch('labcompute.assets.build_environment', side_effect=HTTPException(503, 'Test worker offline')) as build:
+                    self.member.call('POST', endpoint, {'package_id': item['id']}, 503)
+                    self.assertEqual(build.call_args.kwargs['build_image'], builder)
+                    self.assertEqual(build.call_args.kwargs['expected_python'], '3.12')
+                    self.assertEqual(build.call_args.kwargs['runtime_key'], project['runtime_fingerprint'])
+                    publish('3.13')
+                    self.member.call('POST', endpoint, {'package_id': item['id']}, 409)
+                    self.assertEqual(build.call_count, 1)
+                self.assertEqual(runtime_paths(self.app.state.core, 'member_one', project['id']), [])
+
     def test_private_archive_remains_available_after_build_capacity_error(self):
         from fastapi import HTTPException
 
@@ -208,6 +266,98 @@ class TestPortal(unittest.TestCase):
         self.assertEqual(item['source'],'url')
         self.assertEqual(self.admin.call('GET','/api/packages/'+item['id']+'/download'),raw)
         self.admin.call('POST','/api/packages/import',{'url':'https://127.0.0.1/'+name,'scope':'shared'},400)
+
+    def test_interrupted_import_preserves_selection_and_can_retry_same_url(self):
+        project = self.member.call('POST', '/api/projects', {'name': 'Download recovery'}, 201)['id']
+        old_name, old_raw = make_wheel('transfer_fixture', '1.0')
+        filename, raw = make_wheel('transfer_fixture', '2.0')
+        origin, mirror = 'origin.example', 'mirror.example'
+        route = '/api/packages/import'
+        source = 'https://' + origin + '/' + filename
+        query = urlencode({'scope': 'project', 'project_id': project, 'filename': old_name})
+        request = {'scope': 'project', 'project_id': project, 'url': source}
+        library = '/api/packages?project_id=' + project
+        project_url = '/api/projects/' + project
+        store = self.app.state.core
+        files, temp = storage(store) / 'files', storage(store) / 'tmp'
+
+        def reply(*pieces, status=200, headers=None):
+            # Exercise the real HTTP/1.1 header and length handling without opening an upstream socket.
+            head = [f'HTTP/1.1 {status} Fixture', *(f'{k}: {v}' for k,v in (headers or {}).items()), '', '']
+            stream = Mock(wraps=io.BytesIO('\r\n'.join(head).encode('ascii')))
+            stream.read1.side_effect = [*pieces, b'']
+            transport = Mock()
+            transport.makefile.return_value = stream
+            response = http.client.HTTPResponse(transport)
+            response.begin()
+            return response, stream
+
+        def prepare(root, envroot, chosen, accessible, *, live, build_image, runtime_key, expected_python):
+            # Transfer and selection are real. This test never installs the fixture wheel.
+            key = hashlib.sha256(chosen[0]['digest'].encode()).hexdigest()
+            (envroot / key).mkdir()
+            return key
+
+        with patch('labcompute.assets.build_environment', side_effect=prepare) as builder:
+            old = self.member.call('POST', '/api/packages/upload?' + query, old_raw, 201)
+            self.assertTrue(old['applied'])
+            before = self.member.call('GET', library)
+            before_env = self.member.call('GET', project_url)['env']
+            before_files = set(files.iterdir())
+            self.assertEqual(before['selected'], [old['package']['id']])
+            self.assertEqual(before_env, {'transfer-fixture': '1.0'})
+            self.assertEqual(list(temp.iterdir()), [])
+
+            first = raw[:len(raw)//2]
+            limit = len(raw)
+            cases = [
+                ('connection lost', reply(first, ConnectionResetError()), 502, 2),
+                ('short response', reply(first, headers={'Content-Length': str(limit)}), 502, 2),
+                ('oversized header', reply(headers={'Content-Length': str(limit+1)}), 413, 0),
+                ('oversized stream', reply(first, raw[len(first):] + b'!'), 413, 2),
+                ('unapproved redirect', reply(status=302, headers={'Location':'https://another.example/'+filename}), 400, 0),
+            ]
+            addresses = {origin: ['93.184.216.34'], mirror: ['1.1.1.1']}
+            settings = {'LABCOMPUTE_DOWNLOAD_HOSTS': origin + ',' + mirror, 'LABCOMPUTE_MAX_PACKAGE_BYTES': str(limit)}
+            with patch.dict(os.environ, settings), patch('labcompute.downloads.public_addresses', side_effect=addresses.__getitem__) as resolve:
+                for description, (upstream, stream), status, reads in cases:
+                    with self.subTest(description=description), patch('labcompute.downloads.VerifiedHTTPS') as https:
+                        resolve.reset_mock()
+                        https.return_value.getresponse.return_value = upstream
+                        self.member.call('POST', route, request, status)
+                        self.assertEqual(stream.read1.call_count, reads)
+                        resolve.assert_called_once_with(origin)
+                        https.assert_called_once()
+                        https.return_value.close.assert_called_once()
+                        self.assertEqual(self.member.call('GET', library), before)
+                        self.assertEqual(self.member.call('GET', project_url)['env'], before_env)
+                        self.assertEqual(set(files.iterdir()), before_files)
+                        self.assertEqual(list(temp.iterdir()), [])
+                        self.assertEqual(builder.call_count, 1)
+
+                resolve.reset_mock()
+                redirect, _ = reply(status=307, headers={'Location':'https://' + mirror + '/' + filename})
+                complete, _ = reply(first, raw[len(first):], headers={'Content-Length':str(len(raw))})
+                with patch('labcompute.downloads.VerifiedHTTPS') as https:
+                    first_conn, final_conn = Mock(), Mock()
+                    first_conn.getresponse.return_value = redirect
+                    final_conn.getresponse.return_value = complete
+                    https.side_effect = [first_conn, final_conn]
+                    retried = self.member.call('POST', route, request, 201)
+                    self.assertEqual(resolve.call_args_list, [call(origin), call(mirror)])
+                    self.assertEqual([c.args[:2] for c in https.call_args_list], [(origin,addresses[origin][0]),(mirror,addresses[mirror][0])])
+                    for connection in (first_conn, final_conn):
+                        connection.connect.assert_called_once()
+                        connection.close.assert_called_once()
+            self.assertTrue(retried['applied'])
+            item = retried['package']
+            self.assertEqual(item['source'], 'url')
+            self.assertEqual(self.member.call('GET', '/api/packages/' + item['id'] + '/download'), raw)
+            self.assertEqual(self.member.call('GET', library)['selected'], [item['id']])
+            self.assertEqual(self.member.call('GET', project_url)['env'], {'transfer-fixture':'2.0'})
+            self.assertEqual(set(files.iterdir()) - before_files, {files / item['id']})
+            self.assertEqual(list(temp.iterdir()), [])
+            self.assertEqual(builder.call_count, 2)
 
 
 if __name__=='__main__':

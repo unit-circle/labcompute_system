@@ -22,7 +22,7 @@ export async function openEditor(p,route,signal){
 export function renderLiveEditor(shell,focus=true){
   if(!draft)return;
   const d=draft;
-  shell.innerHTML=renderEditor({projectName:d.project.name,path:childPath(d.project.path??d.project.name,d.dir),name:d.name,content:d.content,isNew:!d.path,appearance:controls()});
+  shell.innerHTML=renderEditor({projectName:d.project.name,path:childPath(d.project.display_path??d.project.path??d.project.name,d.dir),name:d.name,content:d.content,isNew:!d.path,appearance:controls()});
   if(prefs.lang==='en'){
     const pairs=[['.editor-back span:last-child','Back to files'],['#editor-title','Code editor'],['.editor-save span','Save'],['.editor-filename > span','Filename'],['label[for=editor-code]','File contents'],['.editor-position span:first-child','Line'],['.editor-position span:nth-of-type(2)','Column']];
     for(const [selector,value] of pairs){const element=shell.querySelector(selector);if(element)element.textContent=value}

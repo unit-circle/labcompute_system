@@ -4,11 +4,13 @@
 
 | 位置 | 所有权与访问 |
 | --- | --- |
-| `/var/lib/labcompute/private` | 服务账号，0700，存放数据库、会话验证信息和待回收目录 |
-| `/var/lib/labcompute/users/<账号>` | 服务账号，0711，系统账号通过已知路径进入自己的项目 |
-| `/var/lib/labcompute/users/<账号>/<项目 UUID>` | 服务账号与项目私有组，2770，项目进程可读写 |
-| `/var/lib/labcompute/runtime-libs/shared` | 服务账号维护，发布内容供项目只读使用 |
-| `/var/lib/labcompute/runtime-libs/<项目 UUID>` | 服务账号与项目组，2750，项目可以读取已发布依赖 |
+| `/data/labcompute/private` | 服务账号，0700，存放数据库、会话验证信息和待回收目录 |
+| `/data/labcompute/users/<账号>` | 服务账号，0711，系统账号通过已知路径进入自己的项目 |
+| `/data/labcompute/users/<账号>/<项目 UUID>` | 服务账号与项目私有组，2770，项目进程可读写 |
+| `/data/labcompute/runtime-libs/shared` | 服务账号维护，发布内容供项目只读使用 |
+| `/data/labcompute/runtime-libs/<项目 UUID>` | 服务账号与项目组，2750，项目可以读取已发布依赖 |
+
+新装时成员通过 `/data/users/<账号>/` 访问同一个工作目录，该入口位于服务数据树外，由 root 维护。网页使用已验证的入口显示路径，作业、文件操作和备份使用同一真实目录。主机已有账号路径时，先核对所属服务与权限，再按当前布局配置；早期部署可继续使用 `/var/lib/labcompute`。
 
 配置步骤由 Ubuntu 运维人员执行。主机需提供 `sudo`、`useradd`、`userdel` 和 `/usr/bin/setfacl`；数据文件系统需支持 POSIX ACL 和硬链接。安装 helper 时使用发行包中的文件，复制到 root 所有的固定路径：
 

@@ -282,6 +282,11 @@ def extract_environment(stream, stage, budget_bytes, max_entries):
 _WORKER = r'''
 import os, stat, struct, subprocess, sys, tempfile
 from pathlib import Path
+expected_python = os.environ.get('LAB_ENV_EXPECT_PYTHON', '')
+if expected_python:
+    expected = tuple(map(int, expected_python.split('.')))
+    if sys.version_info[:len(expected)] != expected:
+        raise SystemExit(79)
 # Verify the actual namespace before invoking any package build hooks. Site
 # Podman defaults, image-declared volumes or incomplete cgroup delegation
 # must not silently substitute writable storage or unbounded resources.
@@ -342,7 +347,7 @@ wire.flush()
 '''
 
 
-def _container_command(image, wheels, filenames, size, name):
+def _container_command(image, wheels, filenames, size, name, expected_python=''):
     return ['podman', 'run', '--name', name, '--rm', '--pull=never', '--network=none', '--image-volume=ignore',
             '--read-only', '--read-only-tmpfs=false', '--log-driver=none',
             '--no-hosts', '--no-hostname', '--passwd=false', '--no-healthcheck', '--timeout='+str(TIMEOUT),
@@ -351,7 +356,7 @@ def _container_command(image, wheels, filenames, size, name):
             '--memory='+str(size + GIB), '--memory-swap='+str(size + GIB), '--cpus=2',
             '--userns=keep-id', '--user', f'{os.getuid()}:{os.getgid()}',
             '--tmpfs', f'/tmp:rw,exec,nosuid,nodev,size={size},mode=1777',
-            '-e', f'LAB_ENV_TMPFS_LIMIT={size}',
+            '-e', f'LAB_ENV_TMPFS_LIMIT={size}', '-e', f'LAB_ENV_EXPECT_PYTHON={expected_python}',
             '-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp', '-e', 'PIP_CONFIG_FILE=/dev/null',
             '-v', str(wheels)+':/wheels:ro', '--entrypoint', 'python3', image,
             '-I', '-c', _WORKER, *filenames]
@@ -421,6 +426,8 @@ def _run(cmd, cwd, consume, container=None, timeout=TIMEOUT):
             raise HTTPException(413, 'Build diagnostic output exceeded its limit.')
         if failure is not None and (not isinstance(failure, HTTPException) or failure.detail != INVALID_OUTPUT or status == 0):
             raise failure
+        if container and status == 79:
+            raise HTTPException(503, 'The build image Python version differs from the project interpreter profile.')
         if container and status in (78, 125, 126, 127):
             raise HTTPException(503, 'Check the pinned rootless Podman image, read-only mounts, writable /tmp limit and cgroup v2 memory/PID delegation.')
         if status:
@@ -462,13 +469,15 @@ def _candidates(chosen, accessible):
     return candidates
 
 
-def environment_key(image, chosen, candidates):
+def environment_key(image, chosen, candidates, runtime_key=None):
     key_data = {
         'format': 2, 'image': image or [sys.implementation.cache_tag, sys.platform,
                                        os.uname().machine if hasattr(os, 'uname') else os.environ.get('PROCESSOR_ARCHITECTURE', '')],
         'selected': sorted((p['filename'], p['digest']) for p in chosen),
         'candidates': sorted((filename, p['digest']) for filename, p in candidates.items()),
     }
+    if runtime_key:
+        key_data['runtime'] = runtime_key
     return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()
 
 
@@ -553,8 +562,12 @@ def write_manifest(writer, chosen):
         file.write(raw)
 
 
-def build_environment(root, envroot, chosen, accessible, *, live):
-    image = os.getenv('LABCOMPUTE_BUILD_IMAGE', '')
+def build_environment(root, envroot, chosen, accessible, *, live, build_image=None, runtime_key=None, expected_python=''):
+    image = os.getenv('LABCOMPUTE_BUILD_IMAGE', '') if build_image is None else build_image
+    if expected_python:
+        version = tuple(int(part) for part in expected_python.split('.'))
+        if not image and sys.version_info[:len(version)] != version:
+            raise HTTPException(503, 'The local Python version differs from the project interpreter profile.')
     if (live or image) and not re.fullmatch(r'[A-Za-z0-9._/:-]+@sha256:[a-f0-9]{64}', image):
         raise HTTPException(503, 'Configure a local, digest-pinned Python build image matching the compute image.')
     if image and os.name != 'posix':
@@ -564,7 +577,7 @@ def build_environment(root, envroot, chosen, accessible, *, live):
     public = all(r['scope'] == 'shared' for r in chosen)
     eligible = [r for r in accessible if not public or r['scope'] == 'shared']
     candidates = _candidates(chosen, eligible)
-    key = environment_key(image, chosen, candidates)
+    key = environment_key(image, chosen, candidates, runtime_key)
     target = envroot / key
     if (target / MANIFEST).is_file():
         return key
@@ -601,7 +614,7 @@ def build_environment(root, envroot, chosen, accessible, *, live):
                         os.link(root / 'files' / record['id'], wheels / filename)
                     if image:
                         container = 'labcompute-build-' + uuid.uuid4().hex
-                        cmd = _container_command(image, wheels, filenames, build_cap, container)
+                        cmd = _container_command(image, wheels, filenames, build_cap, container, expected_python)
                         _run(cmd, wheels, lambda pipe: _extract(pipe, writer), container)
                     else:
                         _wheel_tree(_dev_wheels(wheels, filenames), writer)

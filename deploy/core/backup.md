@@ -1,6 +1,6 @@
 # 停机备份与恢复
 
-本工具备份 LabCompute 数据根目录，涵盖项目文件、账号数据库、已上传的软件包与图片、环境文件和作业登记。恢复整台服务器时还需另行备份 Slurm 与 JupyterHub 的数据库、反向代理配置和运维凭据。计算配置中 `spool` 指向的目录（例如 `/var/spool/labcompute-jobs`）存放作业输出和提交回执，也要在相同停机窗口保存，恢复时保留目录所有者、权限和组。备份文件含成员资料和密码验证数据，应保存在受控的备份卷中。
+以下命令以新装默认数据根 `/data/labcompute` 为例，已有节点使用自身的 `LABCOMPUTE_ROOT`。本工具备份 LabCompute 数据根目录，涵盖项目文件、账号数据库、已上传的软件包与图片、环境文件和作业登记。恢复整台服务器时还需另行备份 Slurm 与 JupyterHub 的数据库、反向代理配置和运维凭据。计算配置中 `spool` 指向的目录（例如 `/var/spool/labcompute-jobs`）存放作业输出和提交回执，也要在相同停机窗口保存，恢复时保留目录所有者、权限和组。备份文件含成员资料和密码验证数据，应保存在受控的备份卷中。
 
 ## 备份
 
@@ -9,7 +9,7 @@
 
 ```sh
 python -m labcompute.backup create \
-  --root /var/lib/labcompute \
+  --root /data/labcompute \
   --archive /mnt/backup/labcompute-20261127.tar \
   --writers-stopped
 ```
@@ -23,7 +23,7 @@ python -m labcompute.backup create \
 
 ```sh
 python -m labcompute.backup restore \
-  --root /var/lib/labcompute-restored \
+  --root /data/labcompute-restored \
   --archive /mnt/backup/labcompute-20261127.tar \
   --sha256 "$ARCHIVE_SHA256" \
   --writers-stopped
@@ -31,4 +31,4 @@ python -m labcompute.backup restore \
 
 恢复先在同一文件系统的临时目录校验所有条目和文件摘要，再检查 SQLite 完整性、清除旧网页登录会话并启用恢复目录。跨目录路径、指向其他项目的链接、重复成员和无检查清单的归档均会被拒绝。已经有内容的目标目录会保留原样。
 
-3. 在隔离环境用恢复目录启动门户，验证重新登录后成员能够打开自己的项目、读回文件、载入已选择的私有或公共软件库。正式切换时，把数据恢复到原部署的绝对路径，确保门户、文件 helper 和计算运行时的 `data_root` 一致。历史作业记录保存提交时的绝对目录和环境路径。核对 Slurm 与 Jupyter 的真实状态和已保存的作业日志，再启动 OOD socket 并用新作业验证调度与 GPU/CPU 归属。
+3. 在隔离环境用恢复目录启动门户，验证重新登录后成员能够打开自己的项目、读回文件、载入已选择的私有或公共软件库。在其他目录测试恢复时，令 `LABCOMPUTE_ACCOUNT_PATH` 为空或指向该副本的 users 目录。正式切换时，把数据恢复到原部署的绝对路径，核对 `/data/users` 入口指向已恢复的 users 目录，确保门户、文件 helper 和计算运行时的 `data_root` 一致。历史作业记录保存提交时的绝对目录和环境路径。核对 Slurm 与 Jupyter 的真实状态和已保存的作业日志，再启动 OOD socket 并用新作业验证调度与 GPU/CPU 归属。

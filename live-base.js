@@ -69,6 +69,14 @@ export async function api(path,{method='GET',body,raw,query,signal,idempotencyKe
   }
   return result;
 }
+export async function runtimeCatalog(signal){
+  try{return await api('/runtimes',{signal})}
+  catch(error){
+    if(error.status!==404)throw error;
+    return {default:'default',runtimes:[{id:'default'}]};
+  }
+}
+export const runtimeLabel=r=>r.python?('Python '+r.python+(r.id==='default'?'':' · '+r.id)):r.id==='default'?t('默认 Python','Default Python'):(r.label||r.id);
 export const projectPath = id=>'/projects/'+encodeURIComponent(id);
 export const hashLink=(view,params={})=>'#'+view+(Object.keys(params).length?'?'+new URLSearchParams(params):'');
 export const roleName=role=>({owner:t('群主','Owner'),admin:t('管理员','Administrator'),member:t('成员','Member')})[role]??role;

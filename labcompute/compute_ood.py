@@ -10,6 +10,7 @@ from pathlib import Path
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from .assets import init_assets
 from .backup import writer_lock
 from .compute_api import Job, launch_key
 from .compute_backends import ComputeUnavailable, ServiceReply
@@ -83,7 +84,9 @@ def main():
         raise SystemExit("Start through the supplied systemd socket")
     with writer_lock(args.root), socket.socket(fileno=3) as listener:
         if listener.family!=socket.AF_UNIX:raise SystemExit("A Unix socket is required")
-        core=Core(args.root);compute=Compute(core)
+        core=Core(args.root)
+        init_assets(core)
+        compute=Compute(core)
         serve(compute,listener,args.mapping)
 
 

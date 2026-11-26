@@ -21,6 +21,8 @@ from typing import Callable, Iterator
 
 from starlette.exceptions import HTTPException
 
+from .runtimes import RuntimeConfigError, UnknownRuntime, public_runtimes, resolve_runtime
+
 
 class CoreError(HTTPException):
     pass
@@ -244,7 +246,8 @@ CREATE TABLE IF NOT EXISTS attempts (bucket TEXT PRIMARY KEY, since REAL NOT NUL
 CREATE TABLE IF NOT EXISTS projects (
  id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, name TEXT NOT NULL,
  kind TEXT NOT NULL, gpu INTEGER, env TEXT NOT NULL, cover TEXT, created REAL NOT NULL, updated REAL NOT NULL,
- ready INTEGER NOT NULL DEFAULT 1, UNIQUE(owner,name)
+ ready INTEGER NOT NULL DEFAULT 1, runtime_id TEXT NOT NULL DEFAULT 'default',
+ runtime_fingerprint TEXT NOT NULL DEFAULT '', runtime_python TEXT NOT NULL DEFAULT '', UNIQUE(owner,name)
 );
 CREATE TABLE IF NOT EXISTS audit_core (
  seq INTEGER PRIMARY KEY, created REAL NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT NOT NULL
@@ -285,11 +288,24 @@ class Core:
                 raise RuntimeError("Unsupported symlink in configured storage")
             if os.name == "posix":
                 directory.chmod(mode if self.fs_helper else 0o700)
+        account_path = os.environ.get("LABCOMPUTE_ACCOUNT_PATH")
+        self.display_homes = Path(account_path) if account_path else self.homes
+        if not self.display_homes.is_absolute() or self.display_homes.resolve() != self.homes.resolve():
+            raise RuntimeError("LABCOMPUTE_ACCOUNT_PATH must resolve to the configured users directory")
         with closing(self.connect()) as db:
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(_SCHEMA)
-            if "must_change_password" not in {row[1] for row in db.execute("PRAGMA table_info(users)")}:
-                db.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if "must_change_password" not in {row[1] for row in db.execute("PRAGMA table_info(users)")}:
+                    db.execute("ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0")
+                project_columns = {row[1] for row in db.execute("PRAGMA table_info(projects)")}
+                if "runtime_id" not in project_columns:
+                    db.execute("ALTER TABLE projects ADD COLUMN runtime_id TEXT NOT NULL DEFAULT 'default'")
+                if "runtime_fingerprint" not in project_columns:
+                    db.execute("ALTER TABLE projects ADD COLUMN runtime_fingerprint TEXT NOT NULL DEFAULT ''")
+                if "runtime_python" not in project_columns:
+                    db.execute("ALTER TABLE projects ADD COLUMN runtime_python TEXT NOT NULL DEFAULT ''")
         if os.name == "posix":
             self.db_path.chmod(0o600)
 
@@ -438,7 +454,11 @@ class Core:
             db.execute("UPDATE attempts SET failures=MAX(failures-1,0) WHERE bucket=?", (buckets[1],))
             db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
             db.execute("INSERT INTO sessions VALUES(?,?,?)", (_fingerprint(token.encode()), username, now + SESSION_TTL))
-            return token, self._user(db, username, initial=True)
+            return token, self._session_user(db, username)
+
+    def _session_user(self, db, username):
+        user = self._user(db, username, initial=True)
+        return user | {"directory": str(self.display_homes / user["id"])}
 
     def session(self, token: str | None) -> dict:
         if not token or len(token) > 200:
@@ -448,7 +468,7 @@ class Core:
                              (_fingerprint(token.encode()), time.time())).fetchone()
             if not row:
                 raise CoreError(401, "Sign in required")
-            return self._user(db, row[0], initial=True)
+            return self._session_user(db, row[0])
 
     def logout(self, token: str | None):
         if token and len(token) < 201:
@@ -552,9 +572,11 @@ class Core:
 
     def _as_project(self, row):
         return {"id": row["id"], "owner": row["owner"], "name": row["name"], "kind": row["kind"],
+                "runtime_id": row["runtime_id"], "runtime_fingerprint": row["runtime_fingerprint"], "runtime_python": row["runtime_python"],
                 "gpu": row["gpu"], "env": json.loads(row["env"]), "cover": json.loads(row["cover"]) if row["cover"] else None,
                 "created": row["created"], "updated": row["updated"],
                 "path": str(self.homes / row["owner"] / row["id"]),
+                "display_path": str(self.display_homes / row["owner"] / row["id"]),
                 "runtime_user": self.runtime_user(row["id"]) if self.fs_helper else None}
 
     def _project(self, db, actor, project_id):
@@ -568,6 +590,22 @@ class Core:
         with closing(self.connect()) as db:
             return self._project(db, actor_id, project_id)
 
+    def project_view(self, actor_id, project_id):
+        project = self.project(actor_id, project_id)
+        try:
+            runtime = resolve_runtime(project["runtime_id"], production=True if self.fs_helper else None)
+        except UnknownRuntime:
+            status = "missing"
+        except RuntimeConfigError:
+            status = "unavailable"
+        else:
+            pinned = project["runtime_fingerprint"]
+            status = "changed" if pinned and pinned != runtime["fingerprint"] else "ok"
+            if status == "ok":
+                # Legacy projects lack a stored version. Only show today's version after matching the binding.
+                project["runtime_python"] = runtime["python"]
+        return project | {"runtime_status": status}
+
     def project_dir(self, actor_id: str, project_id: str) -> Path:
         info = self.project(actor_id, project_id)
         with _folder(self.homes, [actor_id, info["id"]]) as folder:
@@ -579,20 +617,39 @@ class Core:
             rows = db.execute("SELECT * FROM projects WHERE owner=? AND ready=1 ORDER BY name,id", (actor_id,))
             return [self._as_project(row) for row in rows]
 
-    def create_project(self, actor_id, *, name, kind="general", gpu=None, env=None, cover=None):
+    def runtimes(self, actor_id):
+        self.user(actor_id)
+        try:
+            return public_runtimes(production=True if self.fs_helper else None)
+        except RuntimeConfigError as error:
+            raise CoreError(503, str(error)) from error
+
+    def create_project(self, actor_id, *, name, kind="general", gpu=None, env=None, cover=None, runtime_id="default"):
         env = {} if env is None else env
         values = self._validate_project_props(name, kind, gpu, env, cover)
         with self.transaction() as db:
             self._user(db, actor_id)
-            pending = db.execute("SELECT id,ready FROM projects WHERE owner=? AND name=?", (actor_id, values[0])).fetchone()
+            pending = db.execute("SELECT id,ready,runtime_id,runtime_fingerprint FROM projects WHERE owner=? AND name=?",
+                                 (actor_id, values[0])).fetchone()
             if pending and pending["ready"]:
                 raise CoreError(409, "Project name already exists")
+            try:
+                interpreter = resolve_runtime(runtime_id, production=True if self.fs_helper else None)
+            except UnknownRuntime as error:
+                raise CoreError(422, str(error)) from error
+            except RuntimeConfigError as error:
+                raise CoreError(503, str(error)) from error
+            # An unconfigured legacy default must still work when Slurm is enabled later.
+            fingerprint = interpreter["fingerprint"] if interpreter["image"] else ""
+            selected_python = interpreter["python"] if fingerprint else ""
+            if pending and (pending["runtime_id"] != runtime_id or pending["runtime_fingerprint"] not in ("", fingerprint)):
+                raise CoreError(409, "Retry provisioning with the original interpreter profile")
             project_id = pending["id"] if pending else str(uuid.uuid4())
             self._validate_assets(actor_id, project_id, env, cover)
             if not pending:
                 now = time.time()
-                db.execute("INSERT INTO projects(id,owner,name,kind,gpu,env,cover,created,updated,ready) "
-                           "VALUES(?,?,?,?,?,?,?,?,?,0)", (project_id, actor_id, *values, now, now))
+                db.execute("INSERT INTO projects(id,owner,name,kind,gpu,env,cover,created,updated,ready,runtime_id,runtime_fingerprint,runtime_python) "
+                           "VALUES(?,?,?,?,?,?,?,?,?,0,?,?,?)", (project_id, actor_id, *values, now, now, runtime_id, fingerprint, selected_python))
         # Reserve a stable id first. A failed helper operation can be retried with the same project name.
         with self.transaction() as db:
             self._user(db, actor_id)

@@ -86,6 +86,28 @@ class TestEnvironments(unittest.TestCase):
         self.assertNotEqual(a, b)
         self.assertEqual(after, self.build([root], [dep, newer, root, dict(dep, scope='project', digest='b'*64)]))
 
+    def test_interpreter_is_part_of_environment_identity_and_checked_by_builder(self):
+        record = wheel(self.root, 'runtime_probe', '1.0')
+        selected = [record]
+        candidates = env._candidates(selected, selected)
+        self.assertNotEqual(env.environment_key('', selected, candidates, 'first-profile'),
+                            env.environment_key('', selected, candidates, 'second-profile'))
+
+        wrong = '3.99' if sys.version_info.minor != 99 else '3.98'
+        with self.assertRaises(HTTPException) as mismatch:
+            env.build_environment(self.root, self.library, selected, selected, live=False,
+                                  runtime_key='other-abi', expected_python=wrong)
+        self.assertEqual(mismatch.exception.status_code, 503)
+        self.assertFalse(self.library.exists())
+        probe = subprocess.run([sys.executable, '-I', '-c', env._WORKER],
+                               env={**os.environ, 'LAB_ENV_EXPECT_PYTHON': wrong}, capture_output=True)
+        self.assertEqual(probe.returncode, 79)
+        self.assertEqual(probe.stdout, b'')
+        with patch.object(os, 'getuid', return_value=1234, create=True), patch.object(os, 'getgid', return_value=1234, create=True):
+            command = env._container_command('local/image@sha256:'+'a'*64, self.root,
+                                             [record['filename']], 65536, 'test-worker', wrong)
+        self.assertIn('LAB_ENV_EXPECT_PYTHON='+wrong, command)
+
     def test_private_inheritance_and_file_sealing(self):
         self.library.mkdir(parents=True)
         if os.name == 'posix':

@@ -63,6 +63,14 @@ class CoreTests(unittest.TestCase):
         c.update_account("admin-one", "alice", enabled=True)
         self.assertEqual(c.login("alice", self.password)[1]["role"], "member")
 
+    def test_display_path_resolves_to_the_canonical_account_directory(self):
+        with mock.patch.dict(os.environ, {"LABCOMPUTE_ACCOUNT_PATH": str(self.core.homes)}):
+            same = Core(self.root).project("alice", self.pid)
+        self.assertEqual(same["display_path"], same["path"])
+        with mock.patch.dict(os.environ, {"LABCOMPUTE_ACCOUNT_PATH": str(self.core.private)}):
+            with self.assertRaisesRegex(RuntimeError, "LABCOMPUTE_ACCOUNT_PATH"):
+                Core(self.root)
+
     def test_private_files_paths_unchanged_across_rename(self):
         c = self.core
         c.mkdir("alice", self.pid, "结果")
@@ -249,14 +257,27 @@ class HTTPTests(unittest.TestCase):
                         response = conn.getresponse()
                         return response.status, response.read(), response
                     self.assertEqual(call("GET", "/auth/me")[0], 401)
-                    status, _, response = call("POST", "/auth/login", {"username":"owner","password":password})
+                    self.assertEqual(call("GET", "/runtimes")[0], 401)
+                    status, login, response = call("POST", "/auth/login", {"username":"owner","password":password})
                     self.assertEqual(status, 200)
+                    directory = str(app.state.core.display_homes / "owner")
+                    self.assertEqual(json.loads(login)["user"]["directory"], directory)
                     header = response.getheader("Set-Cookie")
                     self.assertIn("HttpOnly", header)
                     cookie = header.split(";", 1)[0]
+                    self.assertEqual(json.loads(call("GET", "/auth/me")[1])["user"]["directory"], directory)
+                    status, payload, _ = call("GET", "/runtimes")
+                    self.assertEqual(status, 200)
+                    catalog = json.loads(payload)
+                    self.assertEqual(catalog["default"], "default")
+                    self.assertTrue(all(set(item) == {"id", "python", "label"} for item in catalog["runtimes"]))
+                    self.assertEqual(call("POST", "/projects", {"name":"invalid","runtime_id":"missing"})[0], 422)
                     status, payload, _ = call("POST", "/projects", {"name":"HTTP"})
                     self.assertEqual(status, 201)
                     prefix = "/projects/" + json.loads(payload)["id"]
+                    self.assertEqual(json.loads(payload)["runtime_id"], "default")
+                    self.assertEqual(json.loads(call("GET", prefix)[1])["runtime_status"], "ok")
+                    self.assertEqual(call("PATCH", prefix, {"runtime_id":"another"})[0], 422)
                     self.assertEqual(call("PUT", prefix+"/file", {"path":"x.txt","content":"one"})[0], 200)
                     self.assertEqual(json.loads(call("GET", prefix+"/file?path=x.txt")[1])["content"], "one")
                     raw = bytes(range(256)) * 64

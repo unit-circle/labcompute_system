@@ -2,13 +2,20 @@ import {api, projectPath, t, esc, title, btn, link, hashLink, errorBox, empty, f
 
 import {openHistory} from './live-history.js';
 
-const statusNames={
-  PENDING:['排队中','Queued'],CONFIGURING:['准备中','Preparing'],RUNNING:['运行中','Running'],COMPLETING:['正在结束','Finishing'],
-  COMPLETED:['已完成','Completed'],CANCELLED:['已取消','Cancelled'],FAILED:['失败','Failed'],TIMEOUT:['已超时','Timed out'],
-  STOPPED:['已停止','Stopped'],STOPPING:['正在停止','Stopping'],UNKNOWN:['状态未知','Unknown'],SUBMITTED:['已提交','Submitted']
+const terminalNames={
+  COMPLETED:['已完成','Completed'],FAILED:['失败','Failed'],CANCELLED:['已取消','Cancelled'],TIMEOUT:['已超时','Timed out'],
+  OUT_OF_MEMORY:['内存不足','Out of memory'],NODE_FAIL:['节点故障','Node failure'],PREEMPTED:['已被抢占','Preempted'],
+  BOOT_FAIL:['节点启动失败','Node boot failed'],DEADLINE:['超过截止时间','Deadline missed'],REVOKED:['已撤销','Revoked'],
+  SPECIAL_EXIT:['特殊退出','Special exit'],STOPPED:['已停止','Stopped'],REJECTED:['已拒绝','Rejected']
 };
+const statusNames={...terminalNames,
+  PENDING:['排队中','Queued'],CONFIGURING:['准备中','Preparing'],RUNNING:['运行中','Running'],COMPLETING:['正在结束','Finishing'],
+  STOPPING:['正在停止','Stopping'],UNKNOWN:['状态未知','Unknown'],SUBMITTING:['正在提交','Submitting'],SUBMITTED:['已提交','Submitted']
+};
+const terminalState=state=>Object.hasOwn(terminalNames,String(state??'').toUpperCase());
 const stateText=v=>{const pair=statusNames[String(v??'').toUpperCase()];return pair?t(...pair):v||'—'};
 const sourceLabels={
+  workload_state_unavailable:['任务状态暂时无法确认','Workload state unavailable'],ambiguous_workload:['调度编号归属不明确，无法确定实测用量','Ambiguous scheduler ID; measured usage unavailable'],
   nvidia_smi_unavailable:['无法读取 NVIDIA 驱动采样','NVIDIA driver readings unavailable'],gpu_process_sample_unavailable:['GPU 进程采样不可用','GPU process sampling unavailable'],
   gpu_inventory_unavailable:['无法读取 GPU 设备列表','GPU inventory unavailable'],gpu_processes_unavailable:['GPU 进程采样不可用','GPU process sampling unavailable'],
   local_cgroup_unavailable:['此节点无法读取任务的 cgroup','Workload cgroup unavailable on this node'],ambiguous_cgroup:['存在多个候选 cgroup','Ambiguous workload cgroup'],
@@ -24,32 +31,155 @@ const statePill=v=>'<span class="live-pill '+(String(v).toUpperCase()==='RUNNING
 const safeLoad=async (url,signal)=>api(url,{signal});
 const progressBar=p=>p==null?'':'<div class="live-meter" role="presentation"><i style="width:'+Math.max(0,Math.min(100,Number(p)||0))+'%"></i></div>';
 
-export function gpuCards(snapshot,user,selectedGpu=''){
-  const gpus=snapshot.gpus??[];
-  if(!gpus.length)return empty(t('当前没有可显示的 GPU 采样。','No GPU readings are available.'));
-  return '<div class="live-gpus">'+gpus.map(g=>{
-    const reserved=(snapshot.workloads??[]).filter(w=>(w.allocated_gpu_uuids??[]).includes(g.uuid));
-    const requested=(snapshot.workloads??[]).filter(w=>w.requested_gpu_uuid===g.uuid);
-    const measured=g.processes??[];
-    const row=p=>(p.owner===user.id&&p.project_id?'<a href="'+esc(hashLink('project',{id:p.project_id,tab:'jobs'}))+'">'+esc(p.project_name??p.project_id)+'</a>':esc(p.project_name??t('未归属','Unattributed')))+' <small>'+esc(p.owner??'')+'</small>';
-    const memory=g.memory_total_bytes&&g.memory_used_bytes!=null?100*g.memory_used_bytes/g.memory_total_bytes:null;
-    return '<article class="live-card gpu-card"><div class="live-kicker">GPU '+value(g.index)+'</div><h3>'+esc(g.name??g.uuid??'GPU')+'</h3>'+
-      '<strong class="gpu-major">'+humanBytes(g.memory_used_bytes)+' <small>/ '+humanBytes(g.memory_total_bytes)+'</small></strong>'+progressBar(memory)+
-      '<dl class="live-facts compact">'+fact(t('利用率','Utilization'),pct(g.utilization_pct))+fact(t('温度','Temperature'),value(g.temperature_c,' °C'))+fact(t('功耗','Power'),value(g.power_w,' W'))+'</dl>'+
-      (g.uuid?btn('gpu-history',t('历史趋势','History'),g.uuid):'')+'<details class="live-details"'+(selectedGpu===g.uuid?' open':'')+'><summary>'+t('项目与进程','Projects and processes')+'</summary><p class="mono">'+esc(g.uuid??'—')+'</p>'+
-      '<h4>'+t('已分配','Allocated')+'</h4>'+(reserved.length?reserved.map(p=>'<div class="metric-line">'+row(p)+'</div>').join(''):'<p class="subtle">'+((snapshot.workloads??[]).some(w=>w.gpus>0&&w.allocated_gpu_uuids==null)?t('部分作业尚无分配回执','Some allocation receipts are unavailable'):t('无已登记的分配','No registered allocations'))+'</p>')+
-      '<h4>'+t('申请使用','Requested')+'</h4>'+(requested.length?requested.map(p=>'<div class="metric-line">'+row(p)+'</div>').join(''):'<p class="subtle">—</p>')+
-      '<h4>'+t('采样到的进程','Observed processes')+'</h4>'+(measured.length?measured.map(p=>'<div class="metric-line">'+row(p)+' <b>'+humanBytes(p.memory_bytes)+'</b></div>').join(''):'<p class="subtle">'+(g.process_sample_available===false?t('GPU 进程采样不可用','Process sampling unavailable'):t('采样时没有计算进程','No compute processes at this sample'))+'</p>')+'</details></article>';
-  }).join('')+'</div>';
+const numberOfCores=n=>n==null?'—':Number(n).toFixed(2)+' '+t('核','cores');
+const deviceLabel=g=>g?.index==null?t('编号未知','Index unknown'):'GPU '+String(g.index).padStart(2,'0');
+const brief=(text,cls='')=>'<span class="usage-tag '+cls+'">'+esc(text)+'</span>';
+const noSample=()=>t('暂无采样','No reading');
+const clockFormat=new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,hourCycle:'h23'});
+function sampleTime(stamp,compact=false){
+  if(!Number.isFinite(stamp))return '—';
+  const date=new Date(stamp*1000);
+  if(Number.isNaN(date.valueOf()))return '—';
+  const full=localTime(stamp);
+  return '<time datetime="'+date.toISOString()+'" title="'+esc(full)+'">'+esc(compact?clockFormat.format(date):full)+'</time>';
 }
-function workloadsTable(list,user){
+function deviceSampleTimes(g){
+  const fields=[
+    ['memory_used_bytes',t('已用显存','Used VRAM')],['memory_total_bytes',t('总显存','Total VRAM')],
+    ['utilization_pct',t('利用率','Utilization')],['temperature_c',t('温度','Temperature')],['power_w',t('功耗','Power')]
+  ];
+  const groups=new Map();
+  function add(label,stamp,source){
+    const key=String(stamp)+'/'+source;
+    if(!groups.has(key))groups.set(key,{stamp,source,labels:[]});
+    groups.get(key).labels.push(label);
+  }
+  for(const [field,label] of fields){
+    if(g[field]!=null)add(label,g.sample_timestamps?.[field],g.sample_sources?.[field]);
+  }
+  if(g.process_sample_available===true)add(t('计算进程','Compute processes'),g.processes_sampled_at,'nvidia-smi');
+  if(!groups.size)return '';
+  const items=[...groups.values()].map(({stamp,source,labels})=>{
+    const origin=source==='dcgm'?'DCGM':source==='nvidia-smi'?'nvidia-smi':'';
+    const observed=Number.isFinite(stamp)?sampleTime(stamp):t('采样时间未知','Sample time unknown');
+    return '<li><div class="usage-identity"><strong>'+esc(labels.join(t('、',', ')))+'</strong><small>'+observed+
+      (origin?' · '+origin:'')+'</small></div></li>';
+  }).join('');
+  return '<h4>'+t('指标采样时间','Metric sample times')+'</h4><ul class="usage-list" data-monitor-key="metric-times">'+items+'</ul>';
+}
+function cpuInterval(w){
+  const interval=w.cpu_interval;
+  if(w.cpu_cores==null||!interval||!Number.isFinite(interval.start)||!Number.isFinite(interval.end)||
+     !Number.isFinite(interval.duration_seconds))return '';
+  return '<small>'+t('平均时段','Averaging interval')+' '+sampleTime(interval.start,true)+' – '+sampleTime(interval.end,true)+
+    ' ('+interval.duration_seconds.toFixed(2)+' '+t('秒','s')+')</small>';
+}
+const pending=w=>['PENDING','SUBMITTING'].includes(String(w.state).toUpperCase());
+const workName=(p,user,tab='resources')=>{
+  const label=esc(p.project_name||p.project_id||t('未归属项目','Unattributed project'));
+  return p.project_id&&p.owner===user.id?'<a href="'+esc(hashLink('project',{id:p.project_id,tab}))+'">'+label+'</a>':label;
+};
+function sampledMemory(processes){
+  const observed=processes.filter(p=>p.memory_bytes!=null);
+  if(!observed.length)return noSample();
+  const total=observed.reduce((sum,p)=>sum+Number(p.memory_bytes),0);
+  return (observed.length<processes.length?'≥ ':'')+humanBytes(total);
+}
+function buildUsage(sample){
+  const devices=sample.gpus??[],workloads=sample.workloads??[];
+  const byUUID=new Map(devices.map(g=>[g.uuid,g]));
+  const processes=devices.flatMap(g=>(g.processes??[]).map(p=>({...p,uuid:g.uuid})));
+  const workloadGroups=new Map();
+  for(const w of workloads){
+    if(!workloadGroups.has(w.project_id))workloadGroups.set(w.project_id,[]);
+    workloadGroups.get(w.project_id).push(w);
+  }
+  return {devices,workloads,byUUID,processes,workloadGroups,
+    partial:!devices.length||devices.some(g=>g.process_sample_available!==true),
+    missingReceipts:workloads.filter(w=>w.gpus>0&&!pending(w)&&w.allocated_gpu_uuids==null)};
+}
+function deviceNames(uuids,usage){
+  return [...new Set(uuids)].map(uuid=>{
+    const g=usage.byUUID.get(uuid);
+    return g?.index!=null?'<span title="'+esc(uuid)+'">'+esc(deviceLabel(g))+'</span>':
+      '<span class="usage-uuid">'+esc(t('编号未知','Index unknown'))+' · '+esc(uuid)+'</span>';
+  }).join('、');
+}
+function relatedProjects(device,usage){
+  const groups=new Map();
+  function group(record){
+    if(!groups.has(record.project_id))groups.set(record.project_id,{record,requested:false,allocated:false,procs:[]});
+    return groups.get(record.project_id);
+  }
+  for(const w of usage.workloads){
+    if(w.requested_gpu_uuid===device.uuid)group(w).requested=true;
+    if((w.allocated_gpu_uuids??[]).includes(device.uuid))group(w).allocated=true;
+  }
+  for(const p of device.processes??[])if(p.project_id)group(p).procs.push(p);
+  return [...groups.values()].sort((a,b)=>Number(!!b.procs.length)-Number(!!a.procs.length)||
+    Number(b.allocated)-Number(a.allocated)||String(a.record.project_name).localeCompare(String(b.record.project_name)));
+}
+function gaugeState(g,groups,missingReceipt){
+  if((g.processes??[]).length)return brief(t('实测占用','In use'),'observed');
+  if(groups.some(x=>x.allocated))return brief(t('已分配','Allocated'),'allocated');
+  if(g.process_sample_available!==true)return brief(t('进程采样未知','Process sample unavailable'),'caution');
+  if(missingReceipt)return brief(t('分配情况未知','Allocation unknown'),'caution');
+  if(g.utilization_pct===0&&g.memory_used_bytes===0)return brief(t('计算空闲','Compute idle'));
+  return brief(t('未观测到计算进程','No observed compute processes'));
+}
+function deviceCard(g,user,usage,selected){
+  const groups=relatedProjects(g,usage),processes=g.processes??[],externalProcs=processes.filter(p=>!p.project_id);
+  const missingReceipt=usage.missingReceipts.some(w=>!w.requested_gpu_uuid||w.requested_gpu_uuid===g.uuid);
+  const rows=groups.map(({record,requested,allocated,procs})=>
+    '<li data-device-project="'+esc(record.project_id)+'"><div class="usage-identity"><strong>'+workName(record,user)+'</strong><small>'+esc(record.owner??'')+'</small></div><div class="usage-states">'+
+    (requested?brief(t('已申请','Requested')):'')+(allocated?brief(t('已分配','Allocated'),'allocated'):'')+
+    (procs.length?brief(t('实测使用','Observed')+' · '+t('显存','VRAM')+' '+sampledMemory(procs),'observed'):'')+'</div></li>').join('');
+  const externalRow=externalProcs.length?'<li data-external-processes><div class="usage-identity"><strong>'+t('外部或未归属进程','External or unattributed processes')+'</strong><small>'+externalProcs.length+' '+t('个计算进程','compute processes')+'</small></div>'+brief(t('显存','VRAM')+' '+sampledMemory(externalProcs),'caution')+'</li>':'';
+  const memory=g.memory_total_bytes&&g.memory_used_bytes!=null?100*g.memory_used_bytes/g.memory_total_bytes:null;
+  const missingNote=(g.process_sample_available!==true?t('进程采样不可用，项目实际用卡情况未知。','Process sampling unavailable. Actual project use is unknown.'):'')+
+    (missingReceipt?' '+t('有任务正在等待分配回执。','Some workloads are awaiting their allocation receipt.'):'');
+  return '<article class="live-card gpu-card" data-device="'+esc(g.uuid)+'"><header class="device-head"><div class="live-kicker">'+esc(deviceLabel(g))+'</div>'+gaugeState(g,groups,missingReceipt)+'</header><h3>'+esc(g.name??'GPU')+'</h3>'+
+    '<div class="usage-vram-label">'+t('整卡显存','Device VRAM')+'</div><strong class="gpu-major">'+humanBytes(g.memory_used_bytes)+' <small>/ '+humanBytes(g.memory_total_bytes)+'</small></strong>'+progressBar(memory)+
+    '<dl class="live-facts compact">'+fact(t('利用率','Utilization'),pct(g.utilization_pct))+fact(t('温度','Temperature'),value(g.temperature_c,' °C'))+fact(t('功耗','Power'),value(g.power_w,' W'))+'</dl>'+
+    '<h4>'+t('使用项目与账号','Projects and accounts')+'</h4>'+(rows||externalRow?'<ul class="usage-list">'+rows+externalRow+'</ul>':'<p class="usage-note">'+t('暂无关联项目','No associated projects')+'</p>')+
+    (missingNote.trim()?'<p class="usage-note sample-warning">'+esc(missingNote.trim())+'</p>':'')+
+    '<div class="device-actions">'+(g.uuid?btn('gpu-history',t('历史趋势','History'),g.uuid):'')+'</div>'+
+    '<details class="live-details device-detail" data-monitor-key="processes"'+(g.uuid===selected?' open':'')+'><summary>'+t('设备与进程明细','Device and process details')+'</summary><p class="mono">'+esc(g.uuid??'—')+'</p>'+
+    deviceSampleTimes(g)+
+    (processes.length?'<ul class="process-list">'+processes.map(p=>'<li data-process="'+esc(p.pid)+'"><strong>PID '+value(p.pid)+'</strong><span>'+esc(p.project_name||t('外部或未归属进程','External or unattributed process'))+'</span><b>'+humanBytes(p.memory_bytes)+'</b>'+
+      (g.process_sample_available!==true&&Number.isFinite(p.sampled_at)?'<small>'+sampleTime(p.sampled_at,true)+'</small>':'')+'</li>').join('')+'</ul>':'<p class="usage-note">'+(g.process_sample_available===true?t('没有采样到计算进程。','No compute processes in this sample.'):noSample())+'</p>')+'</details></article>';
+}
+export function gpuCards(snapshot,user,selectedGpu='',usage=buildUsage(snapshot)){
+  if(!usage.devices.length)return empty(t('当前没有可显示的 GPU 采样。','No GPU readings are available.'));
+  return '<div class="live-gpus" data-monitor-key="devices">'+usage.devices.map(g=>deviceCard(g,user,usage,selectedGpu)).join('')+'</div>';
+}
+function resourceLines(workloads,procs,usage){
+  const gpuJobs=workloads.filter(w=>w.gpus>0);
+  const requested=deviceNames(gpuJobs.map(w=>w.requested_gpu_uuid).filter(Boolean),usage);
+  const auto=gpuJobs.filter(w=>!w.requested_gpu_uuid).reduce((n,w)=>n+Number(w.gpus),0);
+  const allocation=deviceNames(workloads.flatMap(w=>w.allocated_gpu_uuids??[]),usage);
+  const waiting=gpuJobs.some(w=>!pending(w)&&w.allocated_gpu_uuids==null);
+  const queue=gpuJobs.some(w=>pending(w)&&!(w.allocated_gpu_uuids??[]).length);
+  const observed=deviceNames([...procs.map(p=>p.uuid),...workloads.flatMap(w=>w.gpu_uuids??[])],usage);
+  const request=[requested,auto?esc(t('自动分配','Automatic'))+' × '+auto:''].filter(Boolean).join(' · ')||t('仅 CPU','CPU only');
+  const assigned=[allocation,waiting?t('等待分配回执','Awaiting allocation receipt'):'',queue?t('排队等待分配','Queued for allocation'):''].filter(Boolean).join(' · ')||(gpuJobs.length?t('无已登记分配','No registered allocation'):t('未申请 GPU','No GPU requested'));
+  const measuring=[observed,procs.length?t('显存','VRAM')+' '+sampledMemory(procs):'',usage.partial?t('进程采样不完整','Incomplete process sampling'):''].filter(Boolean).join(' · ')||t('未观测到 GPU 进程','No observed GPU processes');
+  const line=(label,v,cls)=>'<div class="'+cls+'"><dt>'+label+'</dt><dd>'+v+'</dd></div>';
+  return '<dl class="usage-lines">'+line(t('已申请','Requested'),request,'')+line(t('已分配','Allocated'),assigned,'allocation')+line(t('实测使用','Observed'),measuring,'observation')+'</dl>';
+}
+function workloadsTable(list,user,usage){
   if(!list.length)return empty(t('当前没有已登记的工作负载。','No registered workloads.'));
-  const headers=[t('项目 / 账号','Project / account'),t('任务','Workload'),t('状态','State'),t('CPU 实测','CPU used'),t('内存实测','Memory used'),t('GPU 申请 / 分配','GPU request / allocation')];
-  return '<div class="table-wrap"><table><thead><tr>'+headers.map(k=>'<th>'+k+'</th>').join('')+'</tr></thead><tbody>'+list.map(w=>{
-    const name=w.project_name??w.project_id??'—',url=hashLink('project',{id:w.project_id,tab:w.kind==='jupyter'?'jupyter':'jobs'});
-    const project=w.owner===user.id?'<a href="'+esc(url)+'">'+esc(name)+'</a>':esc(name);
-    const cpu=w.cpu_cores==null?'—':Number(w.cpu_cores).toFixed(2)+' '+t('核','cores');
-    return '<tr><td><strong>'+project+'</strong><small>'+esc(w.owner??'')+'</small></td><td>'+esc(w.kind==='jupyter'?'JupyterLab':t('训练任务','Job'))+'<small>'+esc(w.id)+'</small></td><td>'+statePill(w.state)+'</td><td>'+cpu+'<small>'+t('申请','Requested')+' '+value(w.cpus)+'</small></td><td>'+humanBytes(w.memory_bytes)+(w.metrics_reason?'<small>'+esc(metricMessage(w.metrics_reason))+'</small>':'')+'</td><td>'+(w.gpus?esc(w.requested_gpu_uuid??(w.gpus+' GPU'))+'<small>'+((w.allocated_gpu_uuids??[]).length?w.allocated_gpu_uuids.map(esc).join('<br>'):t('分配明细未知','Allocation details unavailable'))+'</small>':'CPU')+'</td></tr>';
+  const headers=[t('项目 / 账号','Project / account'),t('任务与状态','Workload & state'),t('CPU 实测','Measured CPU'),t('内存实测','Measured RAM'),t('GPU 申请、分配与实测','GPU request, allocation & observation')];
+  return '<div class="table-wrap workload-table" data-monitor-key="table"><table><thead><tr>'+headers.map(k=>'<th scope="col">'+k+'</th>').join('')+'</tr></thead><tbody>'+list.map(w=>{
+    const procs=usage.processes.filter(p=>p.workload_id===w.id),tab=w.kind==='jupyter'?'jupyter':'jobs';
+    const cgroupTime=Number.isFinite(w.cgroup_sampled_at)?'<small>cgroup · '+sampleTime(w.cgroup_sampled_at)+'</small>':'';
+    const ramTime=w.memory_bytes!=null&&Number.isFinite(w.sample_timestamps?.memory_bytes)?
+      '<small>'+t('读取于','Read at')+' '+sampleTime(w.sample_timestamps.memory_bytes,true)+'</small>':'';
+    return '<tr data-workload="'+esc(w.id)+'"><td><strong>'+workName(w,user,tab)+'</strong><small>'+esc(w.owner??'')+'</small></td>'+
+      '<td><strong>'+esc(w.kind==='jupyter'?'JupyterLab':t('训练任务','Job'))+'</strong>'+statePill(w.state)+'<small class="mono">'+esc(w.scheduler_id??w.id)+'</small>'+cgroupTime+'</td>'+
+      '<td><b>'+numberOfCores(w.cpu_cores)+'</b><small>'+t('申请','Requested')+' '+value(w.cpus)+' '+t('核','cores')+'</small>'+cpuInterval(w)+'</td>'+
+      '<td><b>'+humanBytes(w.memory_bytes)+'</b><small>'+t('申请','Requested')+' '+value(w.memory_mb)+' MiB</small>'+ramTime+
+      (w.metrics_reason?'<small>'+esc(metricMessage(w.metrics_reason))+'</small>':'')+'</td><td>'+resourceLines([w],procs,usage)+'</td></tr>';
   }).join('')+'</tbody></table></div>';
 }
 export async function dashboardMetrics(c){
@@ -63,28 +193,100 @@ export async function dashboardMetrics(c){
       '<div class="live-node-footer"><span>'+t('登记的工作负载','Registered workloads')+'</span><b>'+esc((s.workloads??[]).length)+'</b></div>';
   }catch(e){if(panel.isConnected&&!c.signal.aborted)panel.innerHTML=errorBox(e.message)+link('#resources',t('查看资源','View resources'))}
 }
-function projectMetrics(s,user){
-  const projects=s.projects??[];
+function projectMeasurement(project,workloads,field,format){
+  if(project[field]!=null)return format(project[field]);
+  const active=workloads.filter(w=>!pending(w)),sampled=active.filter(w=>w[field]!=null);
+  if(!active.length)return '<span class="usage-muted">'+t('等待任务运行','Waiting for workload')+'</span>';
+  if(!sampled.length)return '<span class="usage-muted">'+noSample()+'</span>';
+  const sum=sampled.reduce((n,w)=>n+Number(w[field]),0);
+  return format(sum)+'<small>'+t('部分采样','Partial sample')+' · '+sampled.length+'/'+active.length+'</small>';
+}
+function projectMetrics(projects,user,usage){
   if(!projects.length)return '';
-  return '<div class="live-project-metrics">'+projects.map(p=>{
-    const gpus=p.allocated_gpu_uuids??[];
-    const title=p.owner===user.id?'<a href="'+esc(hashLink('project',{id:p.project_id,tab:'resources'}))+'">'+esc(p.project_name??p.project_id)+'</a>':esc(p.project_name??p.project_id);
-    const matched=(s.gpus??[]).flatMap(g=>g.processes??[]).filter(v=>v.project_id===p.project_id);
-    const hasGpuRequest=(s.workloads??[]).some(w=>w.project_id===p.project_id&&w.gpus>0);
-    const sampled=matched.filter(x=>x.memory_bytes!=null),bytes=sampled.reduce((n,v)=>n+Number(v.memory_bytes),0);
-    const memory=sampled.length&&sampled.length===matched.length?humanBytes(bytes):'—';
-    return '<article class="live-card"><h3>'+title+'</h3><p>'+esc(p.owner)+' · '+esc(p.workload_count)+' '+t('项工作负载','workloads')+'</p><dl class="live-facts">'+
-      fact(t('CPU 实测','CPU used'),p.cpu_cores==null?'—':Number(p.cpu_cores).toFixed(2)+' '+t('核','cores'))+fact(t('内存实测','Memory used'),humanBytes(p.memory_bytes))+
-      fact(t('GPU 分配','GPU allocation'),gpus.length?gpus.map(esc).join('<br>'):p.allocation_complete===false?t('分配明细未知','Allocation details unavailable'):'—')+
-      fact(t('已观测进程显存','Observed process VRAM'),hasGpuRequest?memory:'—')+'</dl></article>';
+  return '<div class="live-project-metrics" data-monitor-key="projects">'+projects.map(p=>{
+    const workloads=usage.workloadGroups.get(p.project_id)??[];
+    const procs=usage.processes.filter(v=>v.project_id===p.project_id);
+    const cpuOnly=workloads.length&&workloads.every(w=>Number(w.gpus)===0)&&!procs.length&&workloads.every(w=>!w.gpu_uuids?.length);
+    return '<article class="live-card project-usage" data-project-usage="'+esc(p.project_id)+'"><header><div><h3>'+workName(p,user)+'</h3><p>'+esc(p.owner)+' · '+esc(p.workload_count)+' '+t('项工作负载','workloads')+'</p></div>'+
+      (cpuOnly?brief(t('仅 CPU','CPU only')):'')+'</header><dl class="live-facts usage-facts">'+
+      fact(t('CPU 实测','Measured CPU'),projectMeasurement(p,workloads,'cpu_cores',numberOfCores))+
+      fact(t('内存实测','Measured RAM'),projectMeasurement(p,workloads,'memory_bytes',humanBytes))+'</dl>'+
+      resourceLines(workloads,procs,usage)+'</article>';
   }).join('')+'</div>';
 }
-export async function resourceView({signal,user,project=null,route}){
-  const sample=await safeLoad('/compute',signal);
-  const s=project?{...sample,workloads:(sample.workloads??[]).filter(w=>w.project_id===project.id),projects:(sample.projects??[]).filter(p=>p.project_id===project.id)}:sample;
-  const header=project?'<div class="sectionhead"><h2>'+t('项目资源','Project resources')+'</h2>'+btn('refresh',t('刷新','Refresh'))+'</div><p class="subtle">'+t('最近采样','Last sample')+' · '+localTime(s.sampled_at)+'</p>':title(t('计算资源','Compute resources'),t('最近采样','Last sample')+' · '+localTime(s.sampled_at),btn('refresh',t('刷新','Refresh')));
-  return header+((s.errors??[]).length?'<details class="source-errors" open><summary>'+t('采集状态','Collection status')+'</summary>'+s.errors.map(e=>'<p>'+esc(metricMessage(e))+'</p>').join('')+'</details>':'')+
-    (project?'':gpuCards(s,user,route.p.get('gpu')))+'<section class="live-section"><div class="sectionhead"><h2>'+t('项目资源占用','Project resource usage')+'</h2></div>'+projectMetrics(s,user)+workloadsTable(s.workloads??[],user)+'</section>';
+function renderResources(context,sample){
+  const {user,project,route}=context,usage=buildUsage(sample);
+  const projects=(sample.projects??[]).filter(p=>!project||p.project_id===project.id);
+  const workloads=usage.workloads.filter(w=>!project||w.project_id===project.id);
+  const stamp=t('最近采样','Last sample')+' · '+localTime(sample.sampled_at);
+  const button=btn('refresh',t('刷新','Refresh'));
+  const header=project?'<div class="sectionhead"><h2>'+t('项目资源','Project resources')+'</h2>'+button+'</div><p class="subtle">'+stamp+'</p>':title(t('计算资源','Compute resources'),stamp,button);
+  return '<section data-resource-monitor>'+header+'<div data-monitor-key="poll-error" class="usage-refresh-error" role="status"></div>'+
+    ((sample.errors??[]).length?'<details class="source-errors" data-monitor-key="sources"><summary>'+t('采集状态','Collection status')+' · '+sample.errors.length+'</summary>'+sample.errors.map(e=>'<p>'+esc(metricMessage(e))+'</p>').join('')+'</details>':'')+
+    (project?'':gpuCards(sample,user,route.p.get('gpu'),usage))+
+    '<section class="live-section usage-section" data-monitor-key="usage"><div class="sectionhead"><h2>'+t('项目资源占用','Project resource usage')+'</h2></div>'+
+    projectMetrics(projects,user,usage)+(workloads.length?'<h3>'+t('任务明细','Workload details')+'</h3>':'')+workloadsTable(workloads,user,usage)+'</section></section>';
+}
+export async function resourceView(c){
+  return renderResources(c,await api('/compute',{signal:c.signal}));
+}
+function resourceKey(node){
+  if(node.nodeType!==1)return '';
+  for(const key of ['data-device','data-monitor-key','data-project-usage','data-workload','data-device-project','data-external-processes','data-process','data-action','href']){
+    if(node.hasAttribute(key))return key+'='+node.getAttribute(key);
+  }
+  return '';
+}
+function reconcile(parent,next){
+  if(parent.nodeType!==1){
+    if(parent.nodeValue!==next.nodeValue)parent.nodeValue=next.nodeValue;
+    return;
+  }
+  const keepOpen=parent.tagName==='DETAILS';
+  for(const {name} of Array.from(parent.attributes)){
+    if(!(keepOpen&&name==='open')&&!next.hasAttribute(name))parent.removeAttribute(name);
+  }
+  for(const {name,value} of next.attributes){
+    if(!(keepOpen&&name==='open')&&parent.getAttribute(name)!==value)parent.setAttribute(name,value);
+  }
+  const previous=[...parent.childNodes],keyed=new Map(previous.map(n=>[resourceKey(n),n]).filter(([k])=>k));
+  let cursor=parent.firstChild;
+  for(const child of [...next.childNodes]){
+    const key=resourceKey(child);
+    const match=key?keyed.get(key):cursor&&!resourceKey(cursor)&&cursor.nodeName===child.nodeName?cursor:null;
+    if(match&&match.nodeName===child.nodeName){
+      if(match!==cursor)parent.insertBefore(match,cursor);
+      reconcile(match,child);
+      cursor=match.nextSibling;
+    }else{
+      parent.insertBefore(child,cursor);
+    }
+  }
+  while(cursor){const after=cursor.nextSibling;cursor.remove();cursor=after}
+}
+const refreshes=new WeakMap();
+export async function refreshResources(c){
+  const root=document.querySelector('[data-resource-monitor]');
+  if(!root||!root.isConnected||c.signal.aborted)return;
+  if(refreshes.has(root))return refreshes.get(root);
+  const task=(async ()=>{
+    try{
+      const sample=await api('/compute',{signal:c.signal});
+      if(!root.isConnected||c.signal.aborted)return;
+      const view=document.createElement('template');view.innerHTML=renderResources(c,sample);
+      const focused=document.activeElement,hadFocus=root.contains(focused),x=window.scrollX,y=window.scrollY;
+      const scrollers=[...root.querySelectorAll('.table-wrap')].map(el=>[el,el.scrollLeft,el.scrollTop]);
+      reconcile(root,view.content.firstElementChild);
+      if(hadFocus&&document.activeElement!==focused){
+        (focused.isConnected?focused:root.querySelector('[data-action=refresh]'))?.focus({preventScroll:true});
+      }
+      for(const [el,left,top] of scrollers)if(el.isConnected){el.scrollLeft=left;el.scrollTop=top}
+      if(window.scrollX!==x||window.scrollY!==y)window.scrollTo(x,y);
+    }catch(e){
+      if(root.isConnected&&!c.signal.aborted)root.querySelector('.usage-refresh-error').textContent=t('刷新失败，上次采样仍显示。','Refresh failed. Showing the previous sample.')+' '+e.message;
+    }finally{refreshes.delete(root)}
+  })();
+  refreshes.set(root,task);return task;
 }
 async function resourceFields(preferred){
   const snapshot=await api('/compute'),choices=snapshot.gpu_choices??[];
@@ -103,7 +305,7 @@ export async function jobsView(project,signal){
   const [{jobs,errors=[]},integrations]=await Promise.all([safeLoad(projectPath(project.id)+'/jobs',signal),api('/integrations',{signal}).catch(()=>({}))]);
   return '<div class="sectionhead"><h2>'+t('训练任务','Training jobs')+'</h2><div class="actions">'+(integrations.ondemand?external(integrations.ondemand,'Open OnDemand'):'')+btn('job-new',t('提交任务','Submit job'),'',true)+'</div></div>'+errors.map(errorBox).join('')+
     (jobs?.length?'<div class="live-list">'+jobs.map(j=>{
-      const running=!['COMPLETED','CANCELLED','FAILED','TIMEOUT','STOPPED'].includes(String(j.state).toUpperCase());
+      const running=!terminalState(j.state);
       return '<article class="live-row"><div class="row-major"><strong>'+esc(j.script??j.id)+'</strong><small>'+esc(j.scheduler_id??j.id)+' · '+localTime(j.created_at)+'</small><small>'+
         value(j.cpus)+' CPU · '+value(j.memory_mb)+' MiB · '+value(j.gpus)+' GPU'+(j.reason?' · '+esc(j.reason):'')+'</small></div>'+statePill(j.state)+
         '<div class="actions">'+btn('job-logs',t('日志','Logs'),j.id)+(running?btn('job-cancel',t('取消任务','Cancel job'),j.id):'')+'</div></article>';
@@ -111,10 +313,10 @@ export async function jobsView(project,signal){
 }
 export async function jupyterView(project,signal){
   const s=await safeLoad(projectPath(project.id)+'/jupyter',signal);
-  const running=String(s.state).toUpperCase()==='RUNNING',stopped=['STOPPED','COMPLETED','FAILED','CANCELLED','TIMEOUT'].includes(String(s.state).toUpperCase());
+  const running=String(s.state).toUpperCase()==='RUNNING',stopped=terminalState(s.state);
   return '<div class="sectionhead"><h2>JupyterLab</h2>'+statePill(s.state)+'</div>'+
     (s.reason?'<p class="live-hint">'+esc(s.reason)+'</p>':'')+
-    '<dl class="live-facts">'+fact(t('账号','Account'),esc(project.owner))+fact(t('项目目录','Project directory'),esc(project.path??project.name))+
+    '<dl class="live-facts">'+fact(t('账号','Account'),esc(project.owner))+fact(t('项目目录','Project directory'),esc(project.display_path??project.path??project.name))+
     fact(t('资源限额','Resource request'),value(s.cpus)+' CPU · '+value(s.memory_mb)+' MiB · '+value(s.gpus)+' GPU')+'</dl>'+
     '<div class="actions">'+(running&&s.url?external(s.url,t('打开 JupyterLab','Open JupyterLab')):'')+
     (stopped&&s.available?btn('jupyter-start',t('启动会话','Start session'),'',true):'')+

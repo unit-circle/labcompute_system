@@ -1,4 +1,4 @@
-import {api,endpoint,projectPath,t,esc,title,btn,empty,field,input,select,val,humanBytes,modal,toast,external} from './live-base.js';
+import {api,endpoint,projectPath,runtimeLabel,t,esc,title,btn,empty,field,input,select,val,humanBytes,modal,toast,external} from './live-base.js';
 
 const shared=()=>t('整机公共库','Server-wide library');
 const privateScope=()=>t('我的项目','My project');
@@ -15,12 +15,18 @@ export async function packageView(ctx,project){
   const {user,route,signal}=ctx,projects=ctx.projects??[];
   const target=project?.id??route.p.get('target')??'';
   const response=await api('/packages',{query:optionalProject(target),signal});
+  const interpreterText=project?runtimeLabel({id:project.runtime_id||'default',python:project.runtime_python}):'';
+  const runtimeWarning={
+    changed:t('站点已更改此解释器配置。请联系管理员恢复项目原先选择的版本。','This runtime profile has changed. Ask an administrator to restore the version selected for this project.'),
+    missing:t('站点已移除此解释器。请联系管理员恢复该配置。','This runtime profile was removed. Ask an administrator to restore it.'),
+    unavailable:t('服务器暂时无法读取解释器配置或镜像。','The server cannot read the runtime configuration or image.')
+  }[project?.runtime_status];
   const selected=new Set(response.selected??[]),packages=response.packages??[];
   const actions=btn('pkg-import',t('添加软件包','Add package'),target,true);
   const heading=project?'<div class="sectionhead"><h2>'+t('环境与软件包','Environment & packages')+'</h2>'+actions+'</div>':title(t('软件包','Packages'),t('导入新的发行包，或选用已保存的版本。','Import a distribution or reuse a saved version.'),actions);
   const selectTarget=project?'':'<div class="live-filters">'+field(t('查看范围','Show packages for'),select('catalog-target',[['',shared()],...projects.map(p=>[p.id,p.name])],target,'data-change="catalog-target"'))+'</div>';
-  return heading+selectTarget+
-    (project?'<dl class="live-facts"><div><dt>'+t('项目环境','Project environment')+'</dt><dd>'+esc(Object.entries(project.env??{}).map(([k,v])=>k+' '+v).join(' · ')||t('尚未选择软件包','No packages selected'))+'</dd></div></dl>':'')+
+  return heading+selectTarget+(runtimeWarning?'<p class="live-problem" role="status">'+esc(runtimeWarning)+'</p>':'')+
+    (project?'<dl class="live-facts"><div><dt>'+t('Python 解释器','Python interpreter')+'</dt><dd>'+esc(interpreterText)+'</dd></div><div><dt>'+t('项目环境','Project environment')+'</dt><dd>'+esc(Object.entries(project.env??{}).map(([k,v])=>k+' '+v).join(' · ')||t('尚未选择软件包','No packages selected'))+'</dd></div></dl>':'')+
     (packages.length?'<div class="live-sectionhead"><label class="filterbox"><input type="search" data-filter="packages" placeholder="'+t('搜索软件包或文件名','Search package or filename')+'"></label></div><div class="live-list" id="packages-list">'+packages.map(p=>{
       const scope=p.scope==='shared'?shared():privateScope();
       return '<article class="live-row" data-search="'+esc((p.name+' '+p.filename).toLowerCase())+'"><span class="pkg-mark">'+esc((p.name??'?').slice(0,2))+'</span><div class="row-major"><strong>'+esc(p.name)+' <b class="mono">'+esc(p.version)+'</b></strong><small>'+esc(p.filename)+'</small><small>'+esc(scope)+' · '+humanBytes(p.size)+'</small></div>'+

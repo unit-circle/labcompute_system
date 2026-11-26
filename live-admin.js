@@ -31,6 +31,46 @@ function auditPanel(items){
   return '<details class="live-card live-audit"><summary>'+t('最近的管理操作','Recent administrative operations')+' · '+items.length+'</summary>'+
     (rows?'<div class="table-wrap"><table><thead><tr>'+[t('时间','Time'),t('账号','Actor'),t('操作','Action'),t('对象','Target'),t('结果','Outcome')].map(l=>'<th>'+l+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>':empty(t('暂无操作记录。','No administrative operations yet.')))+'</details>';
 }
+
+function imageInventory(images){
+  return '<section class="live-section"><h2>'+t('受管镜像','Managed images')+'</h2>'+
+    (images.length?images.map(i=>'<article class="live-entry"><strong>'+esc(i.reference)+'</strong>'+
+      (i.containers.length?'<small>'+t('使用此镜像的容器','Containers using this image')+' · '+esc(i.containers.join('、'))+'</small>':'')+
+      (i.templates.length?'<small>'+t('引用此镜像的模板','Templates using this image')+' · '+esc(i.templates.join('、'))+'</small>':'')+
+      '<div class="actions">'+btn('ops-image-detail',t('镜像详情','Image details'),i.key)+'</div></article>').join(''):
+      empty(t('当前没有受管容器或模板引用的镜像。','No images referenced by managed containers or templates.')))+'</section>';
+}
+function bindingPanel(item){
+  const labels={configured:t('已配置','Configured'),partial:t('部分配置可识别','Partially identified'),none:t('未配置 GPU 绑定','No GPU binding configured'),
+    unknown:t('GPU 配置缺失或无法确认','GPU configuration unavailable or incomplete'),conditional:t('可见设备已声明，运行时未确认','Visibility declared; runtime unconfirmed')};
+  const names={docker:'Docker DeviceRequests',toolkit:'NVIDIA Container Toolkit',cdi:'CDI','device-node':t('设备节点映射','Device node mapping')};
+  const values=item.gpu.bindings.map(b=>{
+    const selected=b.mode==='devices'?b.devices.join(', '):b.mode==='all'?t('全部 GPU','All GPUs'):
+      b.mode==='count'?t('自动选择','Automatic selection')+' · '+b.count+' GPU':b.mode==='none'?t('无','None'):t('无法识别','Unrecognized');
+    return '<article class="live-entry"><strong>'+esc(selected)+'</strong><small>'+esc(names[b.source]??'—')+
+      (b.conditional?' · '+t('运行时未确认','Runtime unconfirmed'):'')+'</small></article>';
+  }).join('');
+  return '<h3>'+esc(item.name||item.id)+'</h3><dl class="live-facts">'+nodeFact(t('镜像','Image'),esc(item.image??'—'))+'</dl><h3>'+t('GPU 绑定配置','Configured GPU bindings')+'</h3><p class="live-hint">'+esc(labels[item.gpu.status]??labels.unknown)+'</p>'+values;
+}
+function inspectPanel(action,id){
+  const image=action==='ops-image-detail';
+  modal({name:image?t('受管镜像详情','Managed image details'):t('容器 GPU 绑定','Container GPU bindings'),
+    fields:'<div data-inspection role="status">'+t('正在读取配置…','Reading configuration…')+'</div>',init:async d=>{
+      const slot=d.querySelector('[data-inspection]');
+      try{
+        const item=await api('/ops/'+(image?'images':'containers')+'/'+encodeURIComponent(id));
+        if(!slot.isConnected)return;
+        slot.innerHTML=image?'<p class="mono">'+esc(item.reference)+'</p><dl class="live-facts">'+
+          nodeFact(t('本地镜像 ID','Local image ID'),esc(item.id??'—'))+
+          nodeFact(t('平台','Platform'),esc([item.os,item.architecture].filter(Boolean).join(' / ')||'—'))+
+          nodeFact(t('镜像大小','Image size'),humanBytes(item.size))+nodeFact(t('创建时间','Created'),localTime(item.created))+'</dl>':bindingPanel(item);
+      }catch(e){if(slot.isConnected){
+        const missing=image?t('该受管镜像已移除，或当前节点尚未保存此镜像。','This managed image was removed or is absent from the endpoint.'):t('该容器已移除或不在受管范围内。','This container was removed or is outside the managed scope.');
+        slot.className='live-problem';slot.textContent=e.status===404?missing:e.message;
+      }}
+    }});
+}
+
 export async function opsView({signal}){
   const info=await api('/ops',{signal}),node=info.node??{},cap=info.capabilities??{},links=info.links??{};
   const services=info.services??[],containers=info.containers??[],templates=info.templates??[];
@@ -42,7 +82,7 @@ export async function opsView({signal}){
     '<div class="live-admin-grid"><section class="live-card"><div class="sectionhead"><h2>'+t('系统服务','System services')+'</h2><span class="live-pill">'+textState(cap.systemd)+'</span></div>'+
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('受管容器','Managed containers')+'</h2><span class="live-pill">'+textState(cap.portainer)+'</span></div>'+(cap.portainer&&templates.length?btn('ops-create',t('从模板创建容器','Create from template'),'',true):'')+
-    (containers.length?containers.map(c=>'<article class="live-entry"><strong>'+esc(c.name??c.id)+'</strong><small>'+esc(c.image)+' · '+esc(c.state)+'</small><div class="actions">'+(cap.portainer===true?btn('ops-container',String(c.state).toLowerCase()==='running'?t('停止','Stop'):t('启动','Start'),c.id,false,'data-operation="'+(String(c.state).toLowerCase()==='running'?'stop':'start')+'"'):'')+'</div></article>').join(''):empty(t('暂无受管容器。','No managed containers.')))+'</section></div>'+
+    (containers.length?containers.map(c=>'<article class="live-entry"><strong>'+esc(c.name??c.id)+'</strong><small>'+esc(c.image)+' · '+esc(c.state)+'</small><div class="actions">'+(cap.portainer===true?btn('ops-gpu-detail',t('查看 GPU 绑定','View GPU bindings'),c.id)+btn('ops-container',String(c.state).toLowerCase()==='running'?t('停止','Stop'):t('启动','Start'),c.id,false,'data-operation="'+(String(c.state).toLowerCase()==='running'?'stop':'start')+'"'):'')+'</div></article>').join(''):empty(t('暂无受管容器。','No managed containers.')))+'</section></div>'+imageInventory(info.images??[])+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('主机电源','Host power')+'</h2><span class="live-pill">'+textState(cap.power)+'</span></div>'+
     (cap.power===true?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot"')+btn('ops-power',t('关机','Power off'),node.hostname,false,'data-operation="poweroff"')+'</div>':'')+'</section>'+auditPanel(info.audit??[]);
 }
@@ -61,6 +101,7 @@ export async function adminAction(action,id,el,{refresh}){
         await api('/accounts/'+encodeURIComponent(id),remove?{method:'DELETE',query:{confirm:id}}:{method:'PATCH',body:action==='account-role'?{role:el.dataset.role}:{enabled:el.dataset.enable==='true'}});
         await refresh()}});return;
   }
+  if(action==='ops-image-detail'||action==='ops-gpu-detail'){inspectPanel(action,id);return}
   if(action==='ops-create'){
     const state=await api('/ops'),templates=state.templates??[];
     modal({name:t('从模板创建容器','Create from template'),fields:field(t('受管模板','Managed template'),select('template',templates.map(v=>[v.id,v.id+' · '+v.image]),templates[0]?.id,'required'))+

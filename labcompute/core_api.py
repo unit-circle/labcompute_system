@@ -55,6 +55,7 @@ class ChangeAccount(Payload):
 
 class NewProject(Payload):
     name: str = Field(min_length=1, max_length=64)
+    runtime_id: str = Field(default="default", min_length=1, max_length=64)
     kind: str = "general"
     gpu: int | None = Field(default=None, ge=0, lt=4096)
     env: dict[str, str] = Field(default_factory=dict)
@@ -130,6 +131,11 @@ def delete_account(request: Request, account_id: str, confirm: str):
     return Response(status_code=204)
 
 
+@router.get("/runtimes")
+def runtimes(request: Request):
+    return core(request).runtimes(actor(request)["id"])
+
+
 @router.get("/projects")
 def list_projects(request: Request):
     return {"projects": core(request).projects(actor(request)["id"])}
@@ -142,7 +148,7 @@ def create_project(request: Request, body: NewProject):
 
 @router.get("/projects/{project_id}")
 def project(request: Request, project_id: str):
-    return core(request).project(actor(request)["id"], project_id)
+    return core(request).project_view(actor(request)["id"], project_id)
 
 
 @router.patch("/projects/{project_id}")

@@ -21,6 +21,7 @@ AccountingStoreFlags 可留空，也可按需选择 no_stdio、job_comment、job
 | 源文件 | 安装位置和模式 |
 |---|---|
 | labcompute-slurm | /usr/local/libexec/labcompute-slurm，0755 |
+| 仓库的 `labcompute/runtimes.py` | `/usr/local/libexec/labcompute-runtimes.py`，root:root 0644。安装或更新 broker 时同步此文件，所有父目录须由 root 管理且组和其他用户不可写。 |
 | labcompute-project-slurm | /usr/local/libexec/labcompute-project-slurm，0755 |
 | allocation-hook | /usr/local/libexec/labcompute-allocation，0755 |
 | compute-runtime.example.json | 编辑后放到 /etc/labcompute/compute-runtime.json，0644 |
@@ -36,6 +37,25 @@ AccountingStoreFlags 可留空，也可按需选择 no_stdio、job_comment、job
     jupyterhub ALL=(%labcompute-workers) NOPASSWD: /usr/local/libexec/labcompute-slurm hub-submit, /usr/local/libexec/labcompute-slurm query, /usr/local/libexec/labcompute-slurm cancel
 
 调度 broker 复核当前 UID、项目 UUID、账号目录、镜像与环境路径。将镜像放到 root 管理的固定路径 /var/lib/labcompute-images/research.sif，文件及所有父目录均须无符号链接，组和其他账号不可写。门户的 /opt/labcompute 是发布版本切换用的符号链接。Slurm 挂载项目目录为 /workspace，将选定的 Python 环境作为只读 /lcenv/N 挂载。普通作业接受项目内的 .py 路径和参数数组。镜像中 Python 的 ABI、平台、glibc 和 CUDA 必须与选择的 wheel 匹配。用 container.def 在准备镜像的环境构建、锁定和测试镜像版本。同一个项目的作业与 Jupyter 使用同一份镜像。
+
+### 为项目提供多个 Python 版本
+
+在 `/etc/labcompute/compute-runtime.json` 保留站点的完整 Slurm 配置。顶层 `image` 为默认 Apptainer 镜像，`python` 可声明其中的版本。在 `runtimes` 中为其他版本各登记一项。以下是字段示例，部署时填入已经验证的本地 SIF 路径和实际 Podman 镜像摘要。
+
+```json
+{
+  "python": "3.11",
+  "runtimes": {
+    "py312-cuda": {
+      "python": "3.12",
+      "image": "/var/lib/labcompute-images/research-py312-v1.sif",
+      "build_image": "registry.example.org/lab/python-build@sha256:<实际的64位摘要>"
+    }
+  }
+}
+```
+
+用户创建项目时能看到站点已配置的版本。新命名环境固定解释器版本、SIF 路径和构建镜像摘要。同一软件包可按解释器分别构建和缓存，在兼容项目之间复用。站点应使用只读、按发布版本命名的 SIF；更新时登记新 ID 和新路径，并保留仍有项目使用的旧版本。若项目引用的原配置发生变化，门户会提示运维恢复原版本。正式构建启动时会核对镜像内的 Python 版本。验收时在同一项目的 Slurm 作业和 Jupyter notebook 中均运行 `import sys; print(sys.version)`，比对两处与门户所选版本，再导入选定的 PyTorch 版本。
 
 ## 2. 真实 GPU 绑定与 CPU 计量
 

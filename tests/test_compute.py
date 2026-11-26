@@ -1,16 +1,26 @@
 import json
 import os
+import socket
+import subprocess
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
+from urllib.request import ProxyHandler, Request, build_opener
+from urllib.error import HTTPError
 
-from fastapi import HTTPException
+import uvicorn
+from fastapi import FastAPI, HTTPException
 
+from labcompute.compute_api import router, spawn_spec
 from labcompute.compute_backends import ComputeUnavailable, Hub, SubmissionRejected, base_url
 from labcompute.compute_metrics import NodeMetrics, cgroup_job, merge_dcgm
-from labcompute.compute_service import Compute
+from labcompute.compute_service import Compute, SAMPLE_WINDOW
 from labcompute.core import Core, CoreError
+from labcompute.core_api import COOKIE
 
 
 class SlurmContract:
@@ -118,6 +128,60 @@ class TestCompute(unittest.TestCase):
             self.assertEqual(restored.spec(restored.get(item["id"]))["env_paths"],["/srv/runtime-libs/shared/a"])
         self.assertEqual(self.compute.spec(self.submit())["env_paths"],active)
 
+    def test_site_runtime_bound_across_job_and_hub_restart_and_config_changes(self):
+        config=self.root/"compute-runtime.json"
+        image=self.root/"python310-v1.sif";image.touch()
+        entry={"image":str(image),"python":"3.10","build_image":"site/build@sha256:"+"1"*64}
+        def catalog(entries):config.write_text(json.dumps({"runtimes":entries}),encoding="utf-8")
+        catalog({"py310":entry})
+        with patch.dict(os.environ,{"LABCOMPUTE_COMPUTE_CONFIG":str(config)}):
+            project=self.core.create_project("alice",name="Old Python",runtime_id="py310")
+            pid=project["id"]
+            self.core.write_file("alice",pid,"train.py","print(2)")
+            fields={k:v for k,v in self.values.items() if k not in {"script","args"}}
+            job=self.compute.create(self.owner,pid,"job",self.values,"retry-old-python")
+            session=self.compute.create(self.owner,pid,"jupyter",fields)
+            spec=self.slurm.actions[0][2]
+            self.assertEqual((spec["runtime_id"],spec["runtime_fingerprint"]),("py310",project["runtime_fingerprint"]))
+            self.assertNotIn(str(image),json.dumps(spec))
+            preflight=next(body for _,action,body in self.slurm.actions if action=="preflight")
+            self.assertEqual(preflight,{"runtime_id":"py310","runtime_fingerprint":project["runtime_fingerprint"]})
+            restored=Compute(self.core,slurm=self.slurm,hub=self.hub,paths=self.compute.paths)
+            with patch("labcompute.compute_api.bridge",return_value=restored):
+                self.assertEqual(spawn_spec(session["id"],None)["runtime_fingerprint"],spec["runtime_fingerprint"])
+                self.assertEqual(restored.spec(restored.get(job["id"]))["runtime_id"],"py310")
+                count=len(self.slurm.actions)
+                for entries in ({"py310":entry|{"python":"3.11"}},{}):
+                    catalog(entries)
+                    with self.assertRaises(HTTPException) as err:spawn_spec(session["id"],None)
+                    self.assertEqual(err.exception.status_code,409)
+                    with self.assertRaises(HTTPException):restored.spec(restored.get(job["id"]))
+                    with self.assertRaises(HTTPException):restored.create(self.owner,pid,"job",self.values)
+                    self.assertEqual(restored.create(self.owner,pid,"job",self.values,"retry-old-python")["id"],job["id"])
+                self.assertEqual(len(self.slurm.actions),count)
+            self.assertEqual(restored.cancel("alice",pid,job["id"])["state"],"CANCELLED")
+
+    def test_pre_profile_workloads_migrate_to_default_and_only_pin_for_launch(self):
+        job=self.submit()
+        fields={k:v for k,v in self.values.items() if k not in {"script","args"}}
+        session=self.compute.create(self.owner,self.id,"jupyter",fields)
+        self.compute.update(job["id"],"COMPLETED")
+        with self.compute.db() as con:
+            con.execute("ALTER TABLE workloads DROP COLUMN runtime_fingerprint")
+            con.execute("ALTER TABLE workloads DROP COLUMN runtime_id")
+        restored=Compute(self.core,slurm=self.slurm,hub=self.hub,paths=self.compute.paths)
+        self.assertEqual(restored.jobs("alice",self.id)["jobs"][0]["runtime_id"],"default")
+        self.assertEqual(restored.get(job["id"])["runtime_fingerprint"],"")
+        with patch("labcompute.compute_api.bridge",return_value=restored):
+            first=spawn_spec(session["id"],None)
+            self.assertEqual(first["runtime_id"],"default")
+            self.assertRegex(first["runtime_fingerprint"],r"^[0-9a-f]{64}$")
+            self.assertEqual(first,spawn_spec(session["id"],None))
+            self.assertEqual(restored.get(session["id"])["runtime_fingerprint"],first["runtime_fingerprint"])
+            cfg=self.root/"changed.json";cfg.write_text('{"python":"3.0"}')
+            with patch.dict(os.environ,{"LABCOMPUTE_COMPUTE_CONFIG":str(cfg)}),self.assertRaises(HTTPException):
+                spawn_spec(session["id"],None)
+
     def test_outage_suspends_account_and_retains_data_until_cleanup_retry(self):
         job=self.submit()
         project_file=self.core.project_dir("alice",self.id)/"train.py"
@@ -179,8 +243,212 @@ class TestCompute(unittest.TestCase):
         self.assertNotIn("train.py",json.dumps(dashboard))
         self.assertTrue(all(w["cpu_cores"] is None for w in dashboard["workloads"]))
 
+    def test_concurrent_resource_requests_share_scheduler_and_hardware_reads(self):
+        job=self.submit()
+        self.slurm.records[job["id"]]["state"]="RUNNING"
+        app=FastAPI()
+        app.state.core=self.core
+        app.state.compute=self.compute
+        app.include_router(router,prefix="/api")
+        actors=[("alice","new-"+"y"*14),("other","new-"+"z"*14)]
+        tokens=[self.core.login(user,password,"loopback")[0] for user,password in actors]
+        burst=threading.Barrier(6)
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1",0))
+            url="http://127.0.0.1:"+str(listener.getsockname()[1])+"/api/compute"
+            server=uvicorn.Server(uvicorn.Config(app,log_level="critical",access_log=False,ws="none"))
+            thread=threading.Thread(target=server.run,kwargs={"sockets":[listener]},daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:break
+                    time.sleep(.01)
+                self.assertTrue(server.started)
+                def fetch(i):
+                    opener=build_opener(ProxyHandler({}))
+                    request=Request(url,headers={"Cookie":COOKIE+"="+tokens[i%len(tokens)]})
+                    burst.wait(timeout=5)
+                    with opener.open(request,timeout=8) as response:return json.load(response)
+                def gpu(readings):
+                    time.sleep(.1)
+                    return [],[]
+                with patch.object(self.compute.metrics,"gpus",side_effect=gpu) as gpus,patch.object(
+                        self.compute.metrics,"cgroups",wraps=self.compute.metrics.cgroups) as groups,ThreadPoolExecutor(6) as pool:
+                    snapshots=list(pool.map(fetch,range(6)))
+                self.assertEqual((sum(a[1]=="query" for a in self.slurm.actions),groups.call_count,gpus.call_count),(1,1,1))
+                self.assertTrue(all(snapshot==snapshots[0] for snapshot in snapshots))
+                self.assertEqual([w["id"] for w in snapshots[0]["workloads"]],[job["id"]])
+                self.assertNotIn("train.py",json.dumps(snapshots));self.assertNotIn("hello world",json.dumps(snapshots))
+                self.core.update_account("owner","other",enabled=False)
+                revoked=Request(url,headers={"Cookie":COOKIE+"="+tokens[1]})
+                with self.assertRaises(HTTPError) as exc:
+                    build_opener(ProxyHandler({})).open(revoked,timeout=3)
+                self.assertEqual(exc.exception.code,401);exc.exception.close()
+            finally:
+                server.should_exit=True
+                thread.join(5)
+
+    def test_two_projects_measure_independent_cpu_intervals_on_the_real_clock(self):
+        left=self.submit()
+        project=self.core.create_project("other",name="Other research")
+        self.core.write_file("other",project["id"],"train.py","print(18)")
+        right=self.compute.create({"id":"other"},project["id"],"job",self.values)
+        groups=self.root/"cgroup"
+        deltas={left["id"]:650_000,right["id"]:2_100_000}
+        for job in (left,right):
+            self.slurm.records[job["id"]]["state"]="RUNNING"
+            path=groups/("job_"+job["scheduler_id"]);path.mkdir(parents=True)
+            (path/"cpu.stat").write_text("usage_usec 1000")
+            (path/"memory.current").write_text(str(deltas[job["id"]]))
+        self.compute.metrics=NodeMetrics(groups)
+        with patch.object(self.compute.metrics,"gpus",return_value=([],[])) as gpus:
+            begin_first=time.monotonic()
+            first=self.compute.dashboard(self.owner)
+            end_first=time.monotonic()
+            self.assertTrue(all(w["cpu_cores"] is None for w in first["workloads"]))
+            for job in (left,right):
+                (groups/("job_"+job["scheduler_id"])/"cpu.stat").write_text("usage_usec "+str(1000+deltas[job["id"]]))
+            same=self.compute.dashboard({"id":"other"})
+            self.assertEqual(same,first)
+            same["workloads"].clear()
+            self.assertEqual(len(self.compute.dashboard(self.owner)["workloads"]),2)
+            time.sleep(SAMPLE_WINDOW+.05)
+            begin_second=time.monotonic()
+            second=self.compute.dashboard({"id":"other"})
+            end_second=time.monotonic()
+            for item in second["workloads"]:
+                delta=deltas[item["id"]]/1e6
+                self.assertGreaterEqual(item["cpu_cores"],delta/(end_second-begin_first)-.001)
+                self.assertLessEqual(item["cpu_cores"],delta/(begin_second-end_first)+.001)
+                total=next(p for p in second["projects"] if p["project_id"]==item["project_id"])
+                self.assertEqual((total["owner"],total["cpu_cores"],total["memory_bytes"]),
+                                 (item["owner"],item["cpu_cores"],deltas[item["id"]]))
+            self.assertEqual(gpus.call_count,2)
+            self.slurm.records[left["id"]]["state"]="COMPLETED"
+            time.sleep(SAMPLE_WINDOW+.05)
+            observed=self.compute.dashboard(self.owner)
+            self.assertEqual([w["id"] for w in observed["workloads"]],[right["id"]])
+
+    def test_lifecycle_race_discards_inflight_sample_and_detects_other_process_writes(self):
+        old=self.submit()
+        self.slurm.records[old["id"]]["state"]="RUNNING"
+        sampling=threading.Event();release=threading.Event()
+        def collect(workloads):
+            if not sampling.is_set():
+                sampling.set()
+                self.assertTrue(release.wait(5))
+            return [],[]
+        peer=Compute(self.core,slurm=self.slurm,hub=self.hub,paths=lambda *_:[])
+        with patch.object(self.compute.metrics,"gpus",side_effect=collect) as gpus,ThreadPoolExecutor(1) as pool:
+            future=pool.submit(self.compute.dashboard,self.owner)
+            try:
+                self.assertTrue(sampling.wait(5))
+                peer.cancel("alice",self.id,old["id"])
+                project=self.core.create_project("other",name="New project")
+                self.core.write_file("other",project["id"],"train.py","print(7)")
+                new=peer.create({"id":"other"},project["id"],"job",self.values)
+            finally:
+                release.set()
+            snapshot=future.result(timeout=8)
+            self.assertEqual([(w["id"],w["state"],w["cpu_cores"]) for w in snapshot["workloads"]],[(new["id"],"PENDING",None)])
+            self.assertEqual(len(snapshot["projects"]),1);self.assertEqual(gpus.call_count,2)
+            peer.cancel("other",project["id"],new["id"])
+            after=self.compute.dashboard(self.owner)
+            self.assertEqual(after["workloads"],[]);self.assertEqual(after["projects"],[]);self.assertEqual(gpus.call_count,3)
+
+    def test_rename_refreshes_resource_labels_and_gpu_ownership_but_preserves_job_history(self):
+        job=self.submit()
+        self.slurm.records[job["id"]]["state"]="RUNNING"
+        proc=self.root/"proc"
+        (proc/"44").mkdir(parents=True)
+        (proc/"44"/"cgroup").write_text("0::/slurm/job_"+job["scheduler_id"]+"/step_batch")
+        self.compute.metrics=NodeMetrics(self.root/"groups",proc)
+        def nvidia_query(_,topic,fields):
+            if topic=="compute-apps":return [["GPU-owned","44","16"]]
+            return [["GPU-owned","0","fixture","16","1024","13","35","48"]]
+        def project_names(sample):
+            return [sample["workloads"][0]["project_name"],sample["projects"][0]["project_name"],
+                    sample["gpus"][0]["processes"][0]["project_name"]]
+        with patch("labcompute.compute_metrics.shutil.which",return_value="nvidia-smi"),patch.object(
+                self.compute.metrics,"_query",side_effect=nvidia_query):
+            before=self.compute.dashboard({"id":"other"})
+            self.assertEqual(project_names(before),["My Project"]*3)
+            self.core.update_project("alice",self.id,{"name":"Revised research"})
+            after=self.compute.dashboard({"id":"other"})
+            self.assertEqual(project_names(after),["Revised research"]*3)
+            self.assertEqual(after["gpus"][0]["processes"][0]["owner"],"alice")
+            self.assertNotIn("train.py",json.dumps(after))
+            self.assertEqual(self.compute.jobs("alice",self.id)["jobs"][0]["project_name"],"My Project")
+
 
 class TestMetrics(unittest.TestCase):
+    def test_gpu_fields_keep_driver_and_raw_dcgm_times_with_separate_process_scan(self):
+        times=iter([1000.25,1001.5])
+        m=NodeMetrics(wall_clock=lambda:next(times))
+        rows=[[["GPU-a","0","A100","0","80000","0","[N/A]","32.5"]],[]]
+        with patch("labcompute.compute_metrics.shutil.which",return_value="driver"),patch.object(m,"_query",side_effect=rows):
+            devices,errors=m.gpus({})
+        gpu=devices[0]
+        self.assertFalse(errors);self.assertEqual(gpu["processes_sampled_at"],1001.5)
+        self.assertEqual(gpu["sample_timestamps"],dict.fromkeys(("power_w","memory_used_bytes","memory_total_bytes","utilization_pct"),1000.25))
+        samples=[{"metric":{"UUID":"GPU-a","__name__":"DCGM_FI_DEV_"+key},"value":[stamp,v]}
+                 for key,stamp,v in (("BOARD_POWER_WATTS",985,40),("GPU_TEMP_CELSIUS",997,51),("GPU_UTIL",900,75))]
+        samples.append({"metric":{"UUID":"GPU-b","__name__":"DCGM_FI_DEV_GPU_TEMP"},"value":[995,31]})
+        merge_dcgm(devices,samples,1002)
+        self.assertEqual((gpu["power_w"],gpu["sample_timestamps"]["power_w"],gpu["sample_sources"]["power_w"]),(40,985,"dcgm"))
+        self.assertEqual((gpu["temperature_c"],gpu["sample_timestamps"]["temperature_c"]),(51,997))
+        self.assertEqual((gpu["utilization_pct"],gpu["sample_timestamps"]["utilization_pct"],gpu["sample_sources"]["utilization_pct"]),(0,1000.25,"nvidia-smi"))
+        self.assertEqual(gpu["processes_sampled_at"],1001.5)
+        self.assertEqual(devices[1]["sample_timestamps"],{"temperature_c":995})
+        self.assertIsNone(devices[1]["processes_sampled_at"])
+
+    def test_process_failure_cannot_create_a_new_empty_sample(self):
+        m=NodeMetrics(wall_clock=lambda:1000)
+        for processes in (subprocess.CalledProcessError(1,"driver"),[["[Not Supported]"]]):
+            with self.subTest(processes=processes),patch("labcompute.compute_metrics.shutil.which",return_value="driver"),patch.object(
+                    m,"_query",side_effect=[[["GPU-a","0","A100","0","1024","0","20","30"]],processes]):
+                devices,errors=m.gpus({})
+            self.assertIn("gpu_process_sample_unavailable",errors)
+            self.assertFalse(devices[0]["process_sample_available"])
+            self.assertIsNone(devices[0]["processes_sampled_at"])
+
+    def test_cgroup_times_distinguish_raw_reads_and_reused_cpu_intervals(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);group=root/"job_7";group.mkdir()
+            memory=group/"memory.current";cpu=group/"cpu.stat"
+            memory.write_text("0");cpu.write_text("usage_usec 1000")
+            monotonic,wall=10,100.125
+            metrics=NodeMetrics(root,clock=lambda:monotonic,wall_clock=lambda:wall)
+            first=metrics.cgroups({"7"})["7"]
+            self.assertEqual(first["sample_timestamps"],{"memory_bytes":100.125})
+            self.assertEqual(first["cgroup_sampled_at"],100.125);self.assertIsNone(first["cpu_interval"])
+            monotonic,wall=11.5,101.75
+            cpu.write_text("usage_usec 3001000")
+            second=metrics.cgroups({"7"})["7"]
+            interval={"start":100.125,"end":101.75,"duration_seconds":1.5}
+            self.assertEqual(second["cpu_cores"],2.0);self.assertEqual(second["cpu_interval"],interval)
+            monotonic,wall=11.6,101.9
+            cached=metrics.cgroups({"7"})["7"]
+            self.assertEqual(cached["sample_timestamps"],{"memory_bytes":101.9,"cpu_cores":101.75})
+            self.assertEqual(cached["cpu_interval"],interval)
+            self.assertEqual(cached["cgroup_sampled_at"],101.9)
+            memory.unlink();cpu.unlink()
+            missing=metrics.cgroups({"7"})["7"]
+            self.assertEqual(missing["sample_timestamps"],{})
+            self.assertIsNone(missing["cgroup_sampled_at"]);self.assertIsNone(missing["cpu_interval"])
+
+    def test_recycled_scheduler_id_needs_two_samples_for_new_workload(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp);group=root/"job_10";group.mkdir()
+            (group/"memory.current").write_text("2048")
+            cpu=group/"cpu.stat"
+            times=iter([1,2,3]);collector=NodeMetrics(root,clock=lambda:next(times))
+            cpu.write_text("usage_usec 500")
+            self.assertIsNone(collector.cgroups({"10":{"id":"old"}})["10"]["cpu_cores"])
+            cpu.write_text("usage_usec 2000500")
+            self.assertEqual(collector.cgroups({"10":{"id":"old"}})["10"]["cpu_cores"],2.0)
+            cpu.write_text("usage_usec 3000500")
+            self.assertIsNone(collector.cgroups({"10":{"id":"new"}})["10"]["cpu_cores"])
     def test_dcgm_unit_versions_choose_freshest_raw_source(self):
         samples=[{"metric":{"UUID":"GPU-x","__name__":"DCGM_FI_DEV_"+name},"value":[t,val]}
                  for name,t,val in (("GPU_UTIL_RATIO",1000,.28),("GPU_UTIL",995,80),("FB_USED",991,15),

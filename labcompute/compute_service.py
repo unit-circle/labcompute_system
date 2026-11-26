@@ -1,11 +1,13 @@
 """Durable workload ownership and lifecycle; the scheduler is authoritative for job state."""
 import contextlib
+import copy
 import hashlib
 import json
 import os
 import secrets
 import socket
 import sqlite3
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -16,7 +18,13 @@ from pathlib import PurePosixPath
 from fastapi import HTTPException
 
 from .compute_backends import ComputeUnavailable, Dcgm, Hub, IDENTITY, ServiceReply, Slurm, SubmissionRejected, TERMINAL, instant
-from .compute_metrics import NodeMetrics
+from .compute_metrics import NodeMetrics, empty_usage
+from .runtimes import RuntimeConfigError, UnknownRuntime, resolve_runtime
+
+SAMPLE_WINDOW = 1.0
+ACTIVE_WHERE = "WHERE state NOT IN (" + ",".join("?" for _ in TERMINAL) + ")"
+ACTIVE_PARAMS = tuple(TERMINAL)
+MEASURABLE_STATES = {"RUNNING", "COMPLETING", "SUSPENDED", "STOPPING", "SIGNALING", "STAGE_OUT", "RESIZING"}
 
 
 def deny(status, message):
@@ -43,6 +51,10 @@ class Compute:
         self.dcgm = dcgm if dcgm is not None else Dcgm()
         self.metrics = metrics or NodeMetrics(os.environ.get("LABCOMPUTE_CGROUP_ROOT"))
         self.paths = paths or integrate_paths
+        self.sample_lock = threading.Lock()
+        self.sample = None
+        self.sample_version = ()
+        self.sample_expires = 0.0
         with self.db() as con:
             con.executescript("""
             CREATE TABLE IF NOT EXISTS workloads (
@@ -56,9 +68,12 @@ class Compute:
             CREATE TABLE IF NOT EXISTS hub_tickets (
               digest TEXT PRIMARY KEY, username TEXT NOT NULL, state TEXT NOT NULL, expires REAL NOT NULL);
             """)
+            con.execute("BEGIN IMMEDIATE")
             columns={r[1] for r in con.execute("PRAGMA table_info(workloads)")}
-            if "requested_gpu_uuid" not in columns:
-                con.execute("ALTER TABLE workloads ADD COLUMN requested_gpu_uuid TEXT")
+            for name, definition in (("requested_gpu_uuid","TEXT"),("runtime_id","TEXT NOT NULL DEFAULT 'default'"),
+                                     ("runtime_fingerprint","TEXT NOT NULL DEFAULT ''")):
+                if name not in columns:
+                    con.execute(f"ALTER TABLE workloads ADD COLUMN {name} {definition}")
 
     @contextlib.contextmanager
     def db(self):
@@ -114,13 +129,37 @@ class Compute:
 
     def public(self, row):
         return {key:row.get(key) for key in ("id","kind","owner","project_id","project_name","state","scheduler_id","script",
-                                            "created_at","updated_at","cpus","memory_mb","gpus","time_minutes","reason","requested_gpu_uuid")}
+                                            "created_at","updated_at","cpus","memory_mb","gpus","time_minutes","reason","requested_gpu_uuid","runtime_id")}
+
+    def runtime_binding(self, record):
+        ident=record["runtime_id"]
+        try:
+            profile=resolve_runtime(ident,production=True if self.core.fs_helper else None)
+        except UnknownRuntime:
+            deny(409,"The selected Python runtime is no longer available")
+        except RuntimeConfigError:
+            deny(503,"The site's Python runtime configuration is unavailable")
+        fingerprint=record["runtime_fingerprint"]
+        if fingerprint!=profile["fingerprint"] and (fingerprint or ident!="default"):
+            deny(409,"The selected Python runtime has changed since it was registered")
+        return {"runtime_id":ident,"runtime_fingerprint":profile["fingerprint"]}
 
     def spec(self,row):
+        # Only a legacy default workload may lack a binding. Atomically pin its first launch
+        # without assigning today's interpreter to pre-upgrade jobs just viewed in history.
+        binding=self.runtime_binding(row)
+        if not row["runtime_fingerprint"]:
+            with self.db() as con:
+                con.execute("BEGIN IMMEDIATE")
+                con.execute("UPDATE workloads SET runtime_fingerprint=? WHERE id=? AND runtime_id='default' AND runtime_fingerprint=''",
+                            (binding["runtime_fingerprint"],row["id"]))
+                saved=con.execute("SELECT runtime_id,runtime_fingerprint FROM workloads WHERE id=?",(row["id"],)).fetchone()
+                if not saved or dict(saved)!=binding:
+                    deny(409,"The workload's Python runtime binding changed")
         return {"id":row["id"], "kind":row["kind"], "directory":row["directory"], "project_id":row["project_id"],
                 "runtime_user":row["runtime_user"], "owner":row["owner"], "cpus":row["cpus"], "gpus":row["gpus"],
                 "memory_mb":row["memory_mb"], "time_minutes":row["time_minutes"], "script":row["script"],
-                "args":json.loads(row["args"]), "env_paths":json.loads(row["env"]), "gpu_uuid":row.get("requested_gpu_uuid")}
+                "args":json.loads(row["args"]), "env_paths":json.loads(row["env"]), "gpu_uuid":row.get("requested_gpu_uuid"),**binding}
 
     def create(self, actor, project_id, kind, values, key=None):
         owner=actor["id"]
@@ -153,8 +192,9 @@ class Compute:
             active=sum(r["state"] not in TERMINAL for r in self.rows("WHERE owner=?",(owner,)))
             if active>=limits:
                 deny(429,"Active workload limit reached")
+            binding=self.runtime_binding(project)
             if kind=="jupyter":
-                self.slurm.call(uid,"preflight",{})
+                self.slurm.call(uid,"preflight",binding)
             directory=self.core.project_dir(owner,project_id)
             script=values.get("script")
             if kind=="job":
@@ -173,7 +213,7 @@ class Compute:
             record={"id":id,"kind":kind,"owner":owner,"project_id":project_id,"project_name":project["name"],
                     "runtime_user":uid,"state":"SUBMITTING","directory":str(directory),"env":json.dumps(options),
                     "args":json.dumps(values.get("args",[])),"script":script, "request_key":key, "requested_gpu_uuid":values.get("gpu_uuid"),
-                    "created_at":now,"updated_at":now,**{k:values[k] for k in settings_spec()}}
+                    "created_at":now,"updated_at":now,**binding,**{k:values[k] for k in settings_spec()}}
             with self.db() as con:
                 columns=','.join(record)
                 con.execute("INSERT INTO workloads("+columns+") VALUES("+','.join('?' for _ in record)+")",tuple(record.values()))
@@ -195,6 +235,10 @@ class Compute:
                 raise ComputeUnavailable(str(exc)) from exc
             except SubmissionRejected as exc:
                 self.update(id,"REJECTED",reason=str(exc))
+                raise
+            except HTTPException as exc:
+                # Revalidation of the site profile failed before calling the scheduler.
+                self.update(id,"REJECTED",reason=str(exc.detail))
                 raise
             except ComputeUnavailable:
                 self.update(id,"UNKNOWN",reason="Submission acknowledgement unavailable")
@@ -341,16 +385,62 @@ class Compute:
                     raise ComputeUnavailable("Project workloads require shutdown confirmation before purge")
                 db.execute("DELETE FROM workloads WHERE project_id=?",(project,))
 
-    def dashboard(self,actor):
-        criterion="WHERE state NOT IN ("+",".join("?" for _ in TERMINAL)+")"
-        rows=self.rows(criterion,tuple(TERMINAL))
+    def _live_resource_rows(self, *, details=False):
+        # Join only display metadata for active workloads, respecting both project ID and its owner.
+        # The stored submission-time name continues to identify entries in private job history.
+        columns = "w.id, w.state, w.scheduler_id, p.name AS project_name"
+        if details:
+            columns += (", w.kind, w.project_id, w.owner, w.runtime_user, w.cpus, w.memory_mb, "
+                        "w.gpus, w.requested_gpu_uuid, w.created_at")
+        with self.db() as db:
+            db.execute("ATTACH DATABASE ? AS portal", (str(self.core.db_path),))
+            query = "SELECT " + columns + """
+                FROM workloads AS w
+                LEFT JOIN portal.projects AS p
+                  ON p.id = w.project_id AND p.owner = w.owner AND p.ready = 1
+            """ + ACTIVE_WHERE + " ORDER BY w.created_at DESC, w.rowid DESC"
+            return [dict(row) for row in db.execute(query, ACTIVE_PARAMS)]
+
+    @staticmethod
+    def _resource_version(rows):
+        return tuple((r["id"], r["state"], r["scheduler_id"], r["project_name"]) for r in rows)
+
+    def dashboard(self, actor):
+        # A single collector owns the CPU counter baseline and samples all accounts together.
+        with self.sample_lock:
+            if (self.sample is None or time.monotonic() >= self.sample_expires or
+                    self._resource_version(self._live_resource_rows()) != self.sample_version):
+                for _ in range(2):
+                    version, snapshot = self._sample_resources()
+                    if self._resource_version(self._live_resource_rows()) == version:
+                        self.sample_version, self.sample = version, snapshot
+                        self.sample_expires = time.monotonic()+SAMPLE_WINDOW
+                        break
+                else:
+                    raise ComputeUnavailable("Active workloads changed during measurement. Refresh to sample again.")
+            snapshot=self.sample
+        # Directory access and job logs stay project-private. This shared snapshot only has public resource fields.
+        self.core.user(actor["id"])
+        return copy.deepcopy(snapshot)
+
+    def _sample_resources(self):
+        rows=self.rows(ACTIVE_WHERE,ACTIVE_PARAMS)
         errors=self.sync_slurm(rows)
         for r in rows:
             if r["kind"]=="jupyter":
-                check=self.jupyter_status(r)
+                try:
+                    check=self.jupyter_status(r)
+                except HTTPException as exc:
+                    if exc.status_code!=404:raise
+                    continue  # Project cleanup removed this row during the Hub request.
                 if check["state"]=="UNKNOWN":errors.append("jupyter_status_unavailable")
-        rows=self.rows(criterion,tuple(TERMINAL))
-        workloads={str(r["scheduler_id"]):r for r in rows if r["scheduler_id"]}
+        rows=self._live_resource_rows(details=True)
+        version=self._resource_version(rows)
+        candidates=defaultdict(list)
+        for row in rows:
+            if row["scheduler_id"] and row["state"] in MEASURABLE_STATES:
+                candidates[str(row["scheduler_id"])].append(row)
+        workloads={job:records[0] for job,records in candidates.items() if len(records)==1}
         usage=self.metrics.cgroups(workloads)
         devices,gpu_errors=self.metrics.gpus(workloads)
         errors.extend(gpu_errors)
@@ -365,7 +455,12 @@ class Compute:
         for row in rows:
             # Shared resource view includes assignment and usage, never private paths, shell args or logs.
             item={key:row[key] for key in ("id","kind","project_id","project_name","owner","state","cpus","memory_mb","gpus","scheduler_id","requested_gpu_uuid")}
-            item.update(usage.get(str(row["scheduler_id"]),{"cpu_cores":None,"memory_bytes":None,"metrics_reason":"awaiting_allocation"}))
+            reason="workload_state_unavailable" if row["state"]=="UNKNOWN" else "awaiting_allocation"
+            sched=str(row["scheduler_id"])
+            associated=workloads.get(sched,{}).get("id")==row["id"]
+            reading=usage.get(sched) if associated else None
+            if len(candidates.get(sched,[]))>1:reason="ambiguous_workload"
+            item.update(reading or empty_usage(reason))
             item["gpu_uuids"]=[gpu["uuid"] for gpu in devices if any(p.get("workload_id")==row["id"] for p in gpu["processes"])]
             item["allocated_gpu_uuids"]=self.metrics.allocation(row)
             result.append(item)
@@ -382,7 +477,7 @@ class Compute:
             totals["allocated_gpu_uuids"]=sorted({gpu for w in active for gpu in w["allocated_gpu_uuids"] or []})
             totals["allocation_complete"]=all(w["allocated_gpu_uuids"] is not None for w in active)
             projects.append(totals)
-        return {"node":socket.gethostname(),"sampled_at":instant(),"capabilities":{"slurm":self.slurm.available,
+        return version, {"node":socket.gethostname(),"sampled_at":instant(),"capabilities":{"slurm":self.slurm.available,
                 "jupyter":self.hub.available,"gpu":bool(devices),"dcgm":dcgm_fresh},
                 "errors":list(dict.fromkeys(errors)),"workloads":result,"projects":projects,"gpus":devices,
                 "gpu_choices":[{"uuid":u,"gres":g} for u,g in self.slurm.bindings.items()]}

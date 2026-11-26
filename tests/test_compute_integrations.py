@@ -4,6 +4,7 @@ import io
 import json
 import os
 import secrets
+import subprocess
 import sys
 import tempfile
 import threading
@@ -193,20 +194,63 @@ class SlurmPrivacyTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp)
             executable=root/"apptainer";executable.touch();executable.chmod(0o700)
-            image=root/"research.sif";image.touch()
+            image=root/"research-v1.sif";image.touch()
+            default=root/"different-default.sif";default.touch()
             pid=str(uuid.uuid4());uid="lc"+uuid.UUID(pid).hex[:24];ident=uuid.uuid4().hex
             directory=root/"users"/"alice"/pid;directory.mkdir(parents=True)
             libs=root/"runtime-libs"/pid/"initial";libs.mkdir(parents=True)
-            cfg={"data_root":str(root),"apptainer":str(executable),"image":str(image),"node":"local"}
+            cfg={"data_root":str(root),"apptainer":str(executable),"image":str(default),"node":"local"}
+            profile={"id":"py39","fingerprint":"f"*64,"python":"3.9","image":str(image)}
             spec={"id":ident,"project_id":pid,"runtime_user":uid,"owner":"alice","directory":str(directory),
+                  "runtime_id":profile["id"],"runtime_fingerprint":profile["fingerprint"],
                   "kind":"jupyter","env_paths":[str(libs)],"cpus":2,"memory_mb":256,"gpus":0,"time_minutes":10}
             ephemeral=secrets.token_urlsafe()
             with patch.object(self.helper,"verify_privacy"),patch.object(self.helper,"trusted",side_effect=Path),patch.object(
-                    self.helper,"checked_mount",side_effect=Path),patch.object(self.helper,"run",return_value="91") as command:
+                    self.helper,"checked_mount",side_effect=Path),patch.object(self.helper,"site_runtime",return_value=profile),patch.object(
+                    self.helper,"run",return_value="91") as command:
+                job=spec|{"kind":"job","script":"train.py","image":str(default)}
+                self.assertEqual(self.helper.launch(cfg,uid,job,root),{"scheduler_id":"91"})
+                train_body=command.call_args.kwargs["data"].decode()
+                self.assertIn(str(image),train_body);self.assertNotIn(str(default),train_body)
+                self.assertIn("3.9 python3 -s /workspace/train.py",train_body)
                 self.assertEqual(self.helper.launch(cfg,uid,spec,root,{"JUPYTERHUB_API_TOKEN":ephemeral}),{"scheduler_id":"91"})
             args,kwargs=command.call_args
             self.assertEqual(set(kwargs["env"]),{"PATH","LC_ALL","APPTAINERENV_JUPYTERHUB_API_TOKEN"})
             self.assertEqual(kwargs["env"]["APPTAINERENV_JUPYTERHUB_API_TOKEN"],ephemeral)
             self.assertIn("--export=ALL",args[0]);self.assertNotIn(ephemeral,str(args))
             body=kwargs["data"].decode()
+            self.assertIn(str(image),body);self.assertNotIn(str(default),body)
+            self.assertIn("3.9 batchspawner-singleuser jupyterhub-singleuser",body)
             self.assertNotIn(ephemeral,body);self.assertIn(str(libs)+":/lcenv/0:ro",body);self.assertIn("PYTHONPATH=/lcenv/0",body)
+
+    def test_broker_rejects_unknown_unpinned_changed_or_untrusted_execution_images(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image=Path(tmp)/"site.sif";image.touch()
+            site={"id":"py39","python":"3.9","fingerprint":"1"*64,"image":str(image)}
+            payload={"runtime_id":"py39","runtime_fingerprint":"1"*64,"image":"/client/override.sif"}
+            with patch.object(self.helper,"site_runtime",return_value=site),patch.object(self.helper,"trusted",side_effect=Path):
+                self.assertEqual(self.helper.runtime_image(payload),(image,"3.9"))
+                for invalid in ({},{"runtime_id":"py39"},payload|{"runtime_fingerprint":"f"*64},payload|{"runtime_id":"another"}):
+                    with self.assertRaises(self.helper.RuntimeBindingError):self.helper.runtime_image(invalid)
+            with patch.object(self.helper,"site_runtime",side_effect=ValueError),self.assertRaises(self.helper.RuntimeBindingError):
+                self.helper.runtime_image(payload)
+            with patch.object(self.helper,"site_runtime",return_value=site),patch.object(self.helper,"trusted",side_effect=ValueError),self.assertRaises(self.helper.RuntimeBindingError):
+                self.helper.runtime_image(payload)
+
+    def test_image_python_preflight_runs_before_workload_and_rejects_mismatched_version(self):
+        command=[sys.executable,"-I","-S","-c",self.helper.CHECK_PYTHON]
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            (root/"worker.py").write_text("import sys\nfrom pathlib import Path\nPath(sys.argv[1]).touch()")
+            after=[sys.executable,"worker.py"]
+            expected=".".join(map(str,sys.version_info[:2]))
+            wrong=subprocess.run([*command,"3.0.0",*after,"rejected"],cwd=root,capture_output=True,text=True,timeout=10)
+            self.assertNotEqual(wrong.returncode,0);self.assertIn("image provides",wrong.stderr)
+            ok=subprocess.run([*command,expected,*after,"started"],cwd=root,capture_output=True,text=True,timeout=10)
+            self.assertEqual(ok.returncode,0,ok.stderr)
+            # Windows emulates exec by spawning, so the original interpreter may exit first.
+            for _ in range(100):
+                if (root/"started").exists():break
+                time.sleep(.02)
+            self.assertTrue((root/"started").exists())
+            self.assertFalse((root/"rejected").exists())

@@ -2,6 +2,7 @@
 from contextlib import closing, contextmanager
 
 import ctypes
+import hashlib
 import json
 import math
 import os
@@ -16,7 +17,7 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request as URLRequest, build_opener
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from .core_api import actor,core
 
@@ -138,20 +139,194 @@ class Portainer:
     def containers(self):
         labels=[MANAGED_LABEL+'=1',PLATFORM_LABEL+'=platform']
         data=self.call('GET','/containers/json?'+urlencode({'all':'1','filters':json.dumps({'label':labels})}))
-        return [{'id':i['Id'],'name':(i.get('Names') or [''])[0].lstrip('/'),'image':i.get('Image'),'state':i.get('State')}
-                for i in data if managed(i.get('Labels') or {})]
+        if not isinstance(data,list):
+            raise HTTPException(502,'Portainer returned an invalid container inventory.')
+        return [{'id':i['Id'],'name':(i.get('Names') or [''])[0].lstrip('/'),'image':image_ref(i.get('Image')) or image_digest(i.get('ImageID')),
+                 'image_id':image_digest(i.get('ImageID')),'state':i.get('State')}
+                for i in data if isinstance(i,dict) and isinstance(i.get('Id'),str)
+                and re.fullmatch('[a-f0-9]{64}',i['Id']) and managed(i.get('Labels'))]
 
-    def operate(self,ident,action):
-        if not re.fullmatch('[a-f0-9]{64}',ident) or action not in ('start','stop'):
+    def managed_info(self,ident):
+        if not re.fullmatch('[a-f0-9]{64}',ident):
             raise HTTPException(404,'Managed container not found.')
         info=self.call('GET','/containers/'+ident+'/json')
-        if not managed(info.get('Config',{}).get('Labels') or {}):
+        if (not isinstance(info,dict) or info.get('Id')!=ident or not isinstance(info.get('Config'),dict)
+                or not managed(info['Config'].get('Labels'))):
             raise HTTPException(404,'Managed container not found.')
+        return info
+
+    def operate(self,ident,action):
+        if action not in ('start','stop'):
+            raise HTTPException(404,'Unknown action.')
+        self.managed_info(ident)
         self.call('POST','/containers/'+ident+'/'+action)
+
+    def image_info(self,key):
+        if not re.fullmatch('[a-f0-9]{64}',key):
+            raise HTTPException(404,'Managed image not found.')
+        entry=next((i for i in managed_images(self.containers(),templates()) if i['key']==key),None)
+        if entry is None:
+            raise HTTPException(404,'Managed image not found.')
+        if not entry['id'] and not entry['templates']:
+            raise HTTPException(503,'Portainer did not supply an immutable image ID for this container.')
+        ref=entry['id'] or entry['reference']
+        try:
+            info=self.call('GET','/images/'+quote(ref,safe='')+'/json')
+        except HTTPException as e:
+            if e.status_code==404:
+                raise HTTPException(404,'The referenced image is unavailable on the managed endpoint.') from None
+            raise
+        if not isinstance(info,dict) or not image_digest(info.get('Id')) or entry['id'] and entry['id']!=info['Id']:
+            raise HTTPException(502,'Portainer returned incomplete image metadata.')
+        return {**entry,'id':info['Id'],'os':short_platform(info.get('Os')),'architecture':short_platform(info.get('Architecture')),
+                'created':info.get('Created') if isinstance(info.get('Created'),str) and re.fullmatch(r'[0-9TtZz:.+ -]{4,48}',info['Created']) else None,
+                'size':info.get('Size') if type(info.get('Size')) is int and info['Size']>=0 else None}
 
 
 def managed(labels):
-    return labels.get(MANAGED_LABEL)=='1' and labels.get(PLATFORM_LABEL)=='platform'
+    return isinstance(labels,dict) and labels.get(MANAGED_LABEL)=='1' and labels.get(PLATFORM_LABEL)=='platform'
+
+
+def short_platform(value):
+    return value if isinstance(value,str) and re.fullmatch(r'[A-Za-z0-9_.-]{1,40}',value) else None
+
+
+def image_digest(value):
+    return value if isinstance(value,str) and re.fullmatch(r'sha256:[a-f0-9]{64}',value) else None
+
+
+def image_ref(value):
+    if (not isinstance(value,str) or len(value)>512 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9./:@_-]*',value)
+            or any(p in ('','.','..') for p in value.split('/'))):
+        return None
+    return value
+
+
+def managed_images(containers,catalog):
+    """The inventory is built from scoped references, never a global Docker image listing."""
+    result={}
+    def add(reference,digest,kind,name):
+        if not reference:
+            return
+        key=hashlib.sha256((reference+'\0'+(digest or '')).encode()).hexdigest()
+        item=result.setdefault(key,{'key':key,'reference':reference,'id':digest,'containers':[],'templates':[]})
+        if name not in item[kind]:
+            item[kind].append(name)
+    for container in containers:
+        add(container['image'],container['image_id'],'containers',container['name'])
+    for template,spec in catalog.items():
+        reference=image_ref(spec['image'])
+        matching=[item for item in result.values() if item['reference']==reference]
+        if matching:
+            for item in matching:
+                item['templates'].append(template)
+        else:
+            add(reference,None,'templates',template)
+    return sorted(result.values(),key=lambda i:(i['reference'],i['id'] or ''))
+
+
+_GPU_UUID=r'[A-Fa-f0-9]{8}(?:-[A-Fa-f0-9]{4}){3}-[A-Fa-f0-9]{12}'
+_DEVICE_ID=re.compile(r'(?:[0-9]{1,5}(?::[0-9]{1,5})?|GPU-(?:'+_GPU_UUID+r'|[0-9A-Fa-f]{8})|MIG-'+_GPU_UUID+r'|MIG-GPU-'+_GPU_UUID+r'/[0-9]{1,5}/[0-9]{1,5})')
+_CDI_PREFIX='nvidia.com/gpu='
+
+
+def device_selection(source,ids,conditional=False):
+    if not isinstance(ids,list) or len(ids)>256 or any(not isinstance(v,str) for v in ids):
+        return {'source':source,'mode':'unknown'}
+    values=[v.strip().removeprefix(_CDI_PREFIX) for v in ids]
+    if len(values)==1 and values[0]=='all':
+        mode='all'
+    elif len(values)==1 and values[0] in ('','none','void'):
+        mode='none'
+    elif values and all(_DEVICE_ID.fullmatch(v) for v in values):
+        return {'source':source,'mode':'devices','devices':list(dict.fromkeys(values)),'conditional':conditional}
+    else:
+        mode='unknown'
+    return {'source':source,'mode':mode,'conditional':conditional}
+
+
+def gpu_bindings(info):
+    host,config=info.get('HostConfig'),info.get('Config') or {}
+    if not isinstance(host,dict):
+        return {'status':'unknown','bindings':[]}
+    bindings=[]
+    incomplete=('DeviceRequests' not in host or 'Devices' not in host or 'Env' not in config or
+                bool(host.get('Privileged')) or bool(host.get('DeviceCgroupRules')))
+    requests=host.get('DeviceRequests') or []
+    if not isinstance(requests,list):
+        requests=[]
+        incomplete=True
+    for req in requests:
+        if not isinstance(req,dict):
+            incomplete=True
+            continue
+        driver=req.get('Driver','')
+        ids=req.get('DeviceIDs') or []
+        groups=req.get('Capabilities') or []
+        gpu_cap=isinstance(groups,list) and any(isinstance(options,list) and 'gpu' in options for options in groups)
+        if driver=='cdi':
+            if not isinstance(ids,list):
+                incomplete=True
+                continue
+            gpu_ids=[i for i in ids if isinstance(i,str) and i.startswith(_CDI_PREFIX)]
+            if gpu_ids:
+                bindings.append(device_selection('cdi',gpu_ids))
+            continue
+        if driver!='nvidia' and not gpu_cap:
+            continue
+        if ids:
+            bindings.append(device_selection('docker',ids))
+        else:
+            count=req.get('Count')
+            if type(count) is int and count>0:
+                bindings.append({'source':'docker','mode':'count','count':count})
+            else:
+                mode='all' if type(count) is int and count==-1 else 'none' if type(count) is int and count==0 else 'unknown'
+                bindings.append({'source':'docker','mode':mode})
+    devices=host.get('Devices') or []
+    if not isinstance(devices,list):
+        devices=[]
+        incomplete=True
+    for item in devices:
+        name=item.get('PathOnHost') if isinstance(item,dict) else None
+        if not isinstance(name,str):
+            incomplete=True
+        elif name.startswith(_CDI_PREFIX):
+            bindings.append(device_selection('cdi',[name]))
+        else:
+            mapped=re.fullmatch(r'/dev/nvidia([0-9]{1,5})',name)
+            if mapped:
+                bindings.append(device_selection('device-node',[mapped[1]]))
+            elif name.startswith(('/dev/dri','/dev/kfd','/dev/nvidia-caps')):
+                incomplete=True
+    # A broad /dev bind can provide devices that are not in DeviceRequests.
+    # No source/destination path is returned to the caller.
+    for mount in info.get('Mounts') or []:
+        if isinstance(mount,dict):
+            source=mount.get('Source')
+            if source in ('/','/dev') or mount.get('Destination')=='/dev':
+                incomplete=True
+            elif isinstance(source,str):
+                mapped=re.fullmatch(r'/dev/nvidia([0-9]{1,5})',source)
+                if mapped:
+                    bindings.append(device_selection('device-node',[mapped[1]]))
+                elif source.startswith(('/dev/dri','/dev/kfd','/dev/nvidia-caps')):
+                    incomplete=True
+    environ=config.get('Env') or []
+    if not isinstance(environ,list):
+        incomplete=True
+    else:
+        selectors=[s.split('=',1)[1] for s in environ if isinstance(s,str) and s.startswith('NVIDIA_VISIBLE_DEVICES=')]
+        if len(selectors)==1:
+            # The image can carry this setting even when the Toolkit is inactive.
+            bindings.append(device_selection('toolkit',selectors[0].split(','),conditional=host.get('Runtime')!='nvidia'))
+        elif len(selectors)>1:
+            incomplete=True
+    incomplete=incomplete or any(b['mode']=='unknown' for b in bindings)
+    positive=any(b['mode'] in ('all','count','devices') and not b.get('conditional') for b in bindings)
+    conditional=any(b.get('conditional') and b['mode']!='none' for b in bindings)
+    status=('partial' if incomplete else 'configured') if positive else 'unknown' if incomplete else 'conditional' if conditional else 'none'
+    return {'status':status,'bindings':bindings}
 
 
 def templates():
@@ -222,10 +397,25 @@ def summary(request:Request):
                  OR action IN ('account.create','account.role','account.enable','account.disable','account.delete')
                  ORDER BY seq DESC LIMIT 50""")]
     return {'audit':history,'node':node_info(core(request).root),'services':services,'containers':containers,
+            'images':managed_images(containers,available),
             'capabilities':{'systemd':ready,'portainer':adapter.enabled and 'portainer' not in errors,
                             'power':ready and os.getenv('LABCOMPUTE_ALLOW_POWER')=='1'},
             'templates':[{'id':k,'image':v['image']} for k,v in available.items()],
             'errors':errors,'links':links(['cockpit','grafana','ondemand'])}
+
+
+@router.get('/ops/containers/{ident}')
+def container_detail(request:Request,ident:str):
+    manager(request)
+    info=Portainer().managed_info(ident)
+    return {'id':ident,'name':str(info.get('Name','')).lstrip('/'),'image':image_ref(info['Config'].get('Image')),
+            'image_id':image_digest(info.get('Image')),'gpu':gpu_bindings(info)}
+
+
+@router.get('/ops/images/{key}')
+def image_detail(request:Request,key:str):
+    manager(request)
+    return Portainer().image_info(key)
 
 
 def systemctl(*args):
@@ -248,6 +438,7 @@ def service(request:Request,unit:str,action:str):
 
 
 class Container(BaseModel):
+    model_config=ConfigDict(extra='forbid')
     template:str
     name:str
 

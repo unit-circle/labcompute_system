@@ -15,6 +15,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from .environments import build_environment, distribution
+from .runtimes import RuntimeConfigError, UnknownRuntime, resolve_runtime
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS assets(
@@ -28,7 +29,8 @@ CREATE TABLE IF NOT EXISTS selected_packages(
  name TEXT NOT NULL, PRIMARY KEY(project_id,name)
 );
 CREATE TABLE IF NOT EXISTS resolved_environments(
- project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, directory TEXT NOT NULL, public INTEGER NOT NULL
+ project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, directory TEXT NOT NULL, public INTEGER NOT NULL,
+ runtime_fingerprint TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -92,6 +94,10 @@ def init_assets(core):
     (root/'tmp').mkdir(mode=0o700, exist_ok=True)
     with closing(core.connect()) as db:
         db.executescript(SCHEMA)
+    # The separate Open OnDemand service can start while the portal is upgrading.
+    with core.transaction() as db:
+        if 'runtime_fingerprint' not in {r[1] for r in db.execute('PRAGMA table_info(resolved_environments)')}:
+            db.execute("ALTER TABLE resolved_environments ADD COLUMN runtime_fingerprint TEXT NOT NULL DEFAULT ''")
 
 
 def authorize(db, uid, scope, project_id):
@@ -202,10 +208,21 @@ def apply_package(core,uid,project,ident,remove=False):
         return _apply_package(core,uid,project,ident,remove)
 
 
+def project_runtime(core, runtime_id, expected):
+    try:
+        runtime = resolve_runtime(runtime_id, production=True if core.fs_helper else None)
+    except (RuntimeConfigError, UnknownRuntime):
+        raise HTTPException(503, 'The configured project runtime is unavailable.') from None
+    if expected and runtime['fingerprint'] != expected:
+        raise HTTPException(409, 'The configured runtime no longer matches this project. Restore its original runtime profile.')
+    return runtime
+
+
 def _apply_package(core,uid,project,ident,remove):
     with closing(core.connect()) as db:
         available=visible(db,uid,'package',project)
         previous=selected(db,project)
+        runtime_id, fingerprint = db.execute('SELECT runtime_id,runtime_fingerprint FROM projects WHERE id=?',(project,)).fetchone()
     archive=next((a for a in available if a['id']==ident),None)
     if not archive:
         raise HTTPException(404,'Archive not found in this project or the shared library.')
@@ -221,7 +238,10 @@ def _apply_package(core,uid,project,ident,remove):
     # Private wheels must never be included as dependencies of a reusable public environment.
     wheelhouse=[a for a in available if not public or a['scope']=='shared']
     envroot=core.libraries/('shared' if public else project)
-    key=build_environment(storage(core),envroot,records,wheelhouse,live=bool(core.fs_helper)) if records else None
+    runtime = project_runtime(core, runtime_id, fingerprint)
+    key = build_environment(storage(core), envroot, records, wheelhouse, live=bool(core.fs_helper),
+                            build_image=runtime['build_image'] or None, runtime_key=runtime['fingerprint'],
+                            expected_python=runtime['python']) if records else None
     with core.transaction() as db:
         authorize(db,uid,'project',project)
         current=[a['id'] for a in selected(db,project)]
@@ -232,7 +252,9 @@ def _apply_package(core,uid,project,ident,remove):
         else:
             db.execute('INSERT OR REPLACE INTO selected_packages VALUES(?,?,?)',(project,ident,archive['name']))
         if key:
-            db.execute('INSERT OR REPLACE INTO resolved_environments VALUES(?,?,?)',(project,key,int(public)))
+            project_runtime(core, runtime_id, runtime['fingerprint'])
+            db.execute('INSERT OR REPLACE INTO resolved_environments(project_id,directory,public,runtime_fingerprint) VALUES(?,?,?,?)',
+                       (project,key,int(public),runtime['fingerprint']))
         else:
             db.execute('DELETE FROM resolved_environments WHERE project_id=?',(project,))
         env={a['name']:a['version'] for a in records}
@@ -243,9 +265,12 @@ def _apply_package(core,uid,project,ident,remove):
 def runtime_paths(core,uid,project):
     with closing(core.connect()) as db:
         authorize(db,uid,'project',project)
-        row=db.execute('SELECT * FROM resolved_environments WHERE project_id=?',(project,)).fetchone()
+        row=db.execute('SELECT e.*,p.runtime_id FROM resolved_environments e JOIN projects p ON p.id=e.project_id '
+                       'WHERE e.project_id=?',(project,)).fetchone()
     if not row:
         return []
+    if row['runtime_fingerprint']:
+        project_runtime(core, row['runtime_id'], row['runtime_fingerprint'])
     path=core.libraries/('shared' if row['public'] else project)/row['directory']
     if not path.is_dir():
         raise HTTPException(503,'The selected project environment is unavailable.')

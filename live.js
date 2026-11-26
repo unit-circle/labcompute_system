@@ -3,7 +3,7 @@ import {mountArt} from './art.js';
 import {api,endpoint,projectPath,t,esc,title,btn,link,hashLink,empty,errorBox,field,input,modal,modalActive,closeModal,toast,roleName,controls,paint} from './live-base.js';
 import {projectsView,projectCards,filesView,cover,kindName,projectAction,parentPath} from './live-project.js';
 import {openEditor,renderLiveEditor,editorInput,editorAction,editorPath,dirty,clearDraft} from './live-editor.js';
-import {resourceView,jobsView,jupyterView,computeAction,dashboardMetrics} from './live-compute.js';
+import {resourceView,refreshResources,jobsView,jupyterView,computeAction,dashboardMetrics} from './live-compute.js';
 import {packageView,galleryView,assetsAction} from './live-assets.js';
 import {opsView,accountsView,adminAction} from './live-admin.js';
 
@@ -84,10 +84,11 @@ async function projectView(c){
   const renderTab=()=>tab==='env'?packageView(c,p):tab==='jobs'?jobsView(p,c.signal):tab==='jupyter'?jupyterView(p,c.signal):tab==='resources'?resourceView(c):filesView(p,dir,c.signal);
   let panel;
   try{panel=await renderTab()}catch(e){c.signal.throwIfAborted();panel=errorBox(e.message)+btn('refresh',t('重试','Retry'))}
-  return '<a class="backlink" href="#projects">← '+t('我的项目','My projects')+'</a>'+title(p.name,p.path??'',btn('project-settings',t('项目设置','Project settings'))+btn('project-cover',t('更换封面','Change cover')))+
+  return '<a class="backlink" href="#projects">← '+t('我的项目','My projects')+'</a>'+title(p.name,p.display_path??p.path??'',btn('project-settings',t('项目设置','Project settings'))+btn('project-cover',t('更换封面','Change cover')))+
     '<div class="detail-info"><span>'+esc(kindName(p.kind))+'</span><span>'+esc(p.gpu==null?'CPU':'GPU '+p.gpu)+'</span><span>'+esc(p.owner)+'</span></div>'+
     '<nav class="tabs" aria-label="'+t('项目导航','Project navigation')+'">'+tabs().map(([id,label])=>'<a href="'+esc(hashLink('project',{id:p.id,tab:id}))+'" class="'+(tab===id?'current':'')+'" '+(tab===id?'aria-current="page"':'')+'>'+esc(label)+'</a>').join('')+'</nav><section class="surface">'+panel+'</section>';
 }
+function isResourcePage(c){return c?.route.view==='resources'||c?.route.view==='project'&&c.route.p.get('tab')==='resources'}
 function planPoll(c){
   clearTimeout(poll);
   const home=c.route.view==='home';
@@ -95,7 +96,13 @@ function planPoll(c){
   if(!watch)return;
   poll=setTimeout(async ()=>{
     if(ctx!==c)return;
-    if(document.hidden||modalActive()||document.activeElement?.closest('.surface select,.surface input,details[open],.stage a:focus-visible,.stage button:focus-visible')||shell.querySelector('details.ops-config[open]')){planPoll(c);return}
+    if(document.hidden||modalActive()){planPoll(c);return}
+    if(isResourcePage(c)&&shell.querySelector('[data-resource-monitor]')){
+      await refreshResources(c);
+      if(ctx===c&&!c.signal.aborted)planPoll(c);
+      return;
+    }
+    if(document.activeElement?.closest('.surface select,.surface input,details[open],.stage a:focus-visible,.stage button:focus-visible')||shell.querySelector('details.ops-config[open]')){planPoll(c);return}
     if(home){
       await dashboardMetrics(c);
       if(ctx===c&&!c.signal.aborted)planPoll(c);
@@ -222,7 +229,7 @@ async function dispatch(el){
         user=null;serial++;login(t('密码已更新，请重新登录。','Password changed. Sign in again.'))}});return;
   }
   if(k==='logout'){await api('/auth/logout',{method:'POST'});user=null;serial++;history.replaceState(null,'',location.pathname+location.search);login();return}
-  if(k==='refresh'){await refresh();return}
+  if(k==='refresh'){if(isResourcePage(ctx)&&shell.querySelector('[data-resource-monitor]'))await refreshResources(ctx);else await refresh();return}
   if(k==='project-cover'||k.startsWith('pkg-')||k.startsWith('gallery-')){await assetsAction(k,id,ctx,el.dataset.privateProject);return}
   if(k.startsWith('project-')||k.startsWith('file-')||k.startsWith('folder-')){await projectAction(k,ctx);return}
   if(k==='gpu-history'||k.startsWith('job-')||k.startsWith('jupyter-')){await computeAction(k,id,ctx);return}

@@ -105,6 +105,8 @@ class Slurm:
             reply=json.loads(result.stdout)
             if reply.get("error")=="privacy_configuration":
                 raise SubmissionRejected("Cannot confirm private Slurm accounting. Check controller and database PrivateData and AccountingStoreFlags before launching.")
+            if reply.get("error")=="runtime_configuration":
+                raise SubmissionRejected("The registered Python runtime or its execution image has changed or is unavailable")
             if reply.get("error")=="submission_rejected":
                 raise SubmissionRejected("The Slurm submission was rejected; check limits, account association and runtime configuration")
             return reply
