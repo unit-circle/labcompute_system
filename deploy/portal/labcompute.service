@@ -1,0 +1,27 @@
+[Unit]
+Description=LabCompute research workspace
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=labcompute
+Group=labcompute
+WorkingDirectory=/opt/labcompute
+EnvironmentFile=/etc/labcompute/portal.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+StateDirectory=labcompute-worker
+StateDirectoryMode=0700
+RuntimeDirectory=labcompute-worker
+RuntimeDirectoryMode=0700
+Environment=HOME=/var/lib/labcompute-worker
+Environment=XDG_DATA_HOME=/var/lib/labcompute-worker/data
+Environment=XDG_RUNTIME_DIR=/run/labcompute-worker
+Delegate=yes
+ExecStart=/opt/labcompute/venv/bin/python -m labcompute serve --port 18747
+Restart=on-failure
+RestartSec=3
+UMask=0077
+TimeoutStopSec=40
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,49 @@
+# LabCompute
+
+LabCompute 是面向共享 Ubuntu 算力服务器的项目工作台。成员在同一网页编辑代码、选择软件环境、提交 CPU/GPU 作业和启动 JupyterLab。资源页把作业、项目与节点采样关联起来。门户提供中英文界面、亮暗主题和全屏文件编辑器。
+
+## 在本地打开
+
+需要 Python 3.10 或更新版本；本地 wheel 解析使用 pip 22.2 或更新版本。以下 PowerShell 命令从仓库根目录运行，在独立虚拟环境中安装依赖。将 `$labData` 改成仓库外的私有绝对路径，用于长期保存账号、项目、安装包和运行记录。
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+$labData = Join-Path $env:LOCALAPPDATA 'LabCompute\data'
+.\.venv\Scripts\python.exe -m labcompute --data $labData serve --local-setup
+```
+
+打开 [本地工作台](http://127.0.0.1:18747/)，首次启动时创建唯一群主。已开通的账号直接登录；新成员首次登录要把管理员发放的临时密码换成自己的密码。项目与文件保存在服务端数据目录，刷新或重启后仍可使用。[界面演示](http://127.0.0.1:18747/preview/)单独使用浏览器示例数据。
+
+## 日常使用
+
+| 入口 | 可完成的操作 |
+| --- | --- |
+| 我的项目 | 新建项目、选择或上传封面、浏览子目录、上传和下载文件、全屏编辑、保存和处理并发修改 |
+| 软件包 | 从 HTTPS 直链导入或上传 Python 发行包，给项目选用具体版本，复用只读公共环境 |
+| 项目任务 | 提交 CPU 或 GPU 作业，设置核数、内存和时长，查看排队原因、输出、取消任务 |
+| JupyterLab | 以项目身份申请受调度的命名会话，在浏览器打开或复制账号专属的 PowerShell 命令，停止并释放资源 |
+| 计算资源 | 查看节点 GPU、进程显存、项目和工作负载，区分请求、分配、观测到的使用和缺失采样 |
+| 账号管理 | 群主授予或撤销管理员身份；管理员管理普通成员的账号与同名目录；私有文件每次都按项目归属鉴权 |
+| 服务器管理 | 查看 CPU、内存、磁盘、网络，操作授权的 systemd 服务与受管 Portainer 容器，查看操作记录 |
+
+本地模式可直接使用账号、文件、图片、软件库和当前机器支持的读数。启动训练或 Jupyter 会话需要已配置的 Linux 项目运行身份、Slurm 及相应适配器。未配置时，界面显示该能力的状态。
+
+## 部署与验证
+
+- [总体设计与数据边界](docs/design.md)
+- [Ubuntu 门户、反向代理与软件环境](deploy/portal/README.md)
+- [项目运行身份和目录权限](deploy/core/README.md)
+- [停机备份与恢复](deploy/core/backup.md)
+- [作业调度、JupyterHub 和 Open OnDemand](deploy/compute/)
+- [DCGM、Prometheus 和 Grafana](deploy/monitoring/README.md)
+- [验证范围与实机验收](docs/verification.md)
+- [自动化浏览器验收](tests/browser.md)
+
+运行本地测试：
+
+```powershell
+python -m unittest discover -s tests -v
+```
+
+正式服务使用 HTTPS、服务端会话和独立的非特权服务账户。生产数据、备份和服务凭据应放在仓库外。

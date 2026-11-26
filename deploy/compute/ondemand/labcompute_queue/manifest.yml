@@ -1,0 +1,5 @@
+name: LabCompute 项目队列
+description: 按项目提交、查看与取消 Slurm 作业
+category: Jobs
+role: jobs
+icon: fa://tasks

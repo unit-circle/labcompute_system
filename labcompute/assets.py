@@ -1,0 +1,278 @@
+"""Private distribution storage, public gallery and immutable project environment selections."""
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import struct
+import threading
+import time
+import uuid
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from fastapi import HTTPException
+
+from .environments import build_environment, distribution
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS assets(
+ id TEXT PRIMARY KEY, kind TEXT NOT NULL, scope TEXT NOT NULL, project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, version TEXT NOT NULL, filename TEXT NOT NULL, source TEXT NOT NULL,
+ media TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL, created_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS package_filenames ON assets(COALESCE(project_id,''),filename COLLATE NOCASE) WHERE kind='package';
+CREATE TABLE IF NOT EXISTS selected_packages(
+ project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+ name TEXT NOT NULL, PRIMARY KEY(project_id,name)
+);
+CREATE TABLE IF NOT EXISTS resolved_environments(
+ project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, directory TEXT NOT NULL, public INTEGER NOT NULL
+);
+"""
+
+
+def image_type(path):
+    # Images are served with a fixed raster MIME type, never as active documents.
+    raw = path.read_bytes()
+    width = height = 0
+    if raw.startswith(b'\x89PNG\r\n\x1a\n') and len(raw) >= 45 and raw[12:16] == b'IHDR' and raw[-8:-4] == b'IEND':
+        width, height = struct.unpack('>II', raw[16:24])
+        mime = 'image/png'
+    elif raw[:3] == b'\xff\xd8\xff' and raw[-2:] == b'\xff\xd9':
+        off = 2
+        while off+4 < len(raw) and raw[off] == 255:
+            marker = raw[off+1]
+            if marker == 255:
+                off += 1
+                continue
+            size = int.from_bytes(raw[off+2:off+4], 'big')
+            if size < 2 or off+2+size > len(raw):
+                break
+            if marker in (192,193,194,195) and size >= 8:
+                height, width = struct.unpack('>HH',raw[off+5:off+9])
+                break
+            off += 2+size
+        mime = 'image/jpeg'
+    elif raw[:4] == b'RIFF' and raw[8:12] == b'WEBP' and len(raw) >= 30 and int.from_bytes(raw[4:8],'little')+8 == len(raw):
+        kind = raw[12:16]
+        if kind == b'VP8X':
+            width = int.from_bytes(raw[24:27],'little')+1
+            height = int.from_bytes(raw[27:30],'little')+1
+        elif kind == b'VP8L' and raw[20]==47:
+            bits = int.from_bytes(raw[21:25], 'little')
+            width,height=(bits&16383)+1,((bits>>14)&16383)+1
+        elif kind == b'VP8 ' and raw[23:26]==b'\x9d\x01\x2a':
+            width,height=struct.unpack('<HH',raw[26:30])
+            width &= 16383
+            height &= 16383
+        mime = 'image/webp'
+    else:
+        mime = ''
+    if not (width and height and width*height <= 32_000_000):
+        raise HTTPException(422,'Choose a valid JPEG, PNG or WebP cover of up to 32 megapixels.')
+    return mime
+
+
+def clean_label(value):
+    value = value.strip()
+    if not value or len(value) > 120 or any(ord(c)<32 for c in value):
+        raise HTTPException(422,'Invalid image name.')
+    return value
+
+
+def storage(core):
+    return core.private/'assets'
+
+
+def init_assets(core):
+    root=storage(core)
+    (root/'files').mkdir(mode=0o700, parents=True, exist_ok=True)
+    (root/'tmp').mkdir(mode=0o700, exist_ok=True)
+    with closing(core.connect()) as db:
+        db.executescript(SCHEMA)
+
+
+def authorize(db, uid, scope, project_id):
+    actor=db.execute('SELECT role FROM users WHERE id=? AND enabled=1 AND deleting=0',(uid,)).fetchone()
+    if not actor:
+        raise HTTPException(401,'Sign in to continue.')
+    if scope == 'shared' and project_id is None:
+        if actor['role'] not in ('owner','admin'):
+            raise HTTPException(403,'Only an administrator can publish to the shared library.')
+    elif scope != 'project' or not db.execute('SELECT 1 FROM projects WHERE id=? AND owner=? AND ready=1',(project_id,uid)).fetchone():
+        raise HTTPException(404,'Project not found.')
+
+
+def describe(row):
+    result={k:row[k] for k in ('id','name','version','filename','source','scope','project_id','size','created_at')}
+    if row['kind']=='image':
+        result.update(label=row['name'],url='/api/gallery/'+row['id']+'/content')
+    return result
+
+
+def visible(db, uid, kind, project=None):
+    sql='SELECT a.* FROM assets a LEFT JOIN projects p ON a.project_id=p.id WHERE a.kind=? AND (a.scope=? OR p.owner=?)'
+    params=[kind,'shared',uid]
+    if project:
+        authorize(db,uid,'project',project)
+        sql+=' AND (a.project_id IS NULL OR a.project_id=?)'
+        params.append(project)
+    return db.execute(sql+' ORDER BY a.created_at DESC,a.id',params).fetchall()
+
+
+def accessible_asset(core, uid, kind, ident):
+    with closing(core.connect()) as db:
+        row=db.execute("""SELECT a.* FROM assets a LEFT JOIN projects p ON a.project_id=p.id
+                          JOIN users u ON u.id=? AND u.enabled=1 WHERE a.id=? AND a.kind=? AND (a.scope='shared' OR p.owner=u.id)""",
+                       (uid,ident,kind)).fetchone()
+        if not row:
+            raise HTTPException(404,'Asset not found.')
+        return row
+
+
+def put(core,uid,scope,project,kind,path,filename,source,label=''):
+    with closing(core.connect()) as db:
+        authorize(db,uid,scope,project)
+    if not filename or len(filename)>240 or '/' in filename or '\\' in filename or any(ord(c)<32 for c in filename):
+        raise HTTPException(422,'Invalid filename.')
+    if kind=='package':
+        name,version=distribution(path,filename)
+        media='application/octet-stream'
+    else:
+        name,version,media=clean_label(label or filename),'',image_type(path)
+    digest=hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda:handle.read(1024*1024),b''):
+            digest.update(chunk)
+    ident=uuid.uuid4().hex
+    output=storage(core)/'files'/ident
+    moved=False
+    try:
+        with core.transaction() as db:
+            authorize(db,uid,scope,project)
+            size=path.stat().st_size
+            cap=int(os.getenv('LABCOMPUTE_PACKAGE_QUOTA_BYTES',str(50*1024**3)))
+            used=db.execute('SELECT COALESCE(sum(size),0) FROM assets WHERE project_id IS ?', (project,)).fetchone()[0]
+            if used+size>cap:
+                raise HTTPException(413,'The destination storage quota is full.')
+            db.execute('INSERT INTO assets VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
+                       (ident,kind,scope,project,name,version,filename,source,media,size,digest.hexdigest(),time.time()))
+            os.replace(path,output)
+            moved=True
+            row=db.execute('SELECT * FROM assets WHERE id=?',(ident,)).fetchone()
+        return describe(row)
+    except sqlite3.IntegrityError:
+        if moved:
+            output.unlink(missing_ok=True)
+        raise HTTPException(409,'An archive with this filename already exists in this location.') from None
+    except BaseException:
+        if moved:
+            output.unlink(missing_ok=True)
+        raise
+
+
+def selected(db,project):
+    return db.execute('SELECT a.* FROM selected_packages s JOIN assets a ON s.asset_id=a.id WHERE s.project_id=? ORDER BY s.name',(project,)).fetchall()
+
+
+_guard_lock=threading.Lock()
+_building=set()
+
+
+@contextmanager
+def environment_operation(core,project):
+    # The serving process holds an exclusive workspace lock. Fence long builds
+    # against deletion so private directories cannot reappear after reclamation.
+    key=(core.root,project)
+    with _guard_lock:
+        if key in _building:
+            raise HTTPException(409,'A project environment operation is in progress. Retry shortly.')
+        _building.add(key)
+    try:
+        yield
+    finally:
+        with _guard_lock:
+            _building.discard(key)
+
+
+def apply_package(core,uid,project,ident,remove=False):
+    with environment_operation(core,project):
+        return _apply_package(core,uid,project,ident,remove)
+
+
+def _apply_package(core,uid,project,ident,remove):
+    with closing(core.connect()) as db:
+        available=visible(db,uid,'package',project)
+        previous=selected(db,project)
+    archive=next((a for a in available if a['id']==ident),None)
+    if not archive:
+        raise HTTPException(404,'Archive not found in this project or the shared library.')
+    wanted={a['name']:a for a in previous}
+    if remove:
+        if archive['name'] not in wanted or wanted[archive['name']]['id']!=ident:
+            raise HTTPException(409,'This version is no longer selected.')
+        del wanted[archive['name']]
+    else:
+        wanted[archive['name']]=archive
+    records=list(wanted.values())
+    public=all(a['scope']=='shared' for a in records)
+    # Private wheels must never be included as dependencies of a reusable public environment.
+    wheelhouse=[a for a in available if not public or a['scope']=='shared']
+    envroot=core.libraries/('shared' if public else project)
+    key=build_environment(storage(core),envroot,records,wheelhouse,live=bool(core.fs_helper)) if records else None
+    with core.transaction() as db:
+        authorize(db,uid,'project',project)
+        current=[a['id'] for a in selected(db,project)]
+        if current != [a['id'] for a in previous]:
+            raise HTTPException(409,'Package selections changed in another session. Reload and retry.')
+        if remove:
+            db.execute('DELETE FROM selected_packages WHERE project_id=? AND asset_id=?',(project,ident))
+        else:
+            db.execute('INSERT OR REPLACE INTO selected_packages VALUES(?,?,?)',(project,ident,archive['name']))
+        if key:
+            db.execute('INSERT OR REPLACE INTO resolved_environments VALUES(?,?,?)',(project,key,int(public)))
+        else:
+            db.execute('DELETE FROM resolved_environments WHERE project_id=?',(project,))
+        env={a['name']:a['version'] for a in records}
+        db.execute('UPDATE projects SET env=?,updated=? WHERE id=?',(json.dumps(env),time.time(),project))
+    return {'selected':[a['id'] for a in records],'env':env}
+
+
+def runtime_paths(core,uid,project):
+    with closing(core.connect()) as db:
+        authorize(db,uid,'project',project)
+        row=db.execute('SELECT * FROM resolved_environments WHERE project_id=?',(project,)).fetchone()
+    if not row:
+        return []
+    path=core.libraries/('shared' if row['public'] else project)/row['directory']
+    if not path.is_dir():
+        raise HTTPException(503,'The selected project environment is unavailable.')
+    return [str(path)]
+
+
+def validate_env(core,uid,project,env):
+    with closing(core.connect()) as db:
+        expected={a['name']:a['version'] for a in selected(db,project)}
+    if env!=expected:
+        raise HTTPException(422,'Choose an imported distribution in the package library.')
+
+
+def validate_cover(core,uid,project,cover):
+    if cover is None:
+        return
+    if not isinstance(cover,dict) or set(cover)!={'image_id'}:
+        raise HTTPException(422,'Select a gallery image or upload a project cover.')
+    row=accessible_asset(core,uid,'image',cover['image_id'])
+    if row['scope']=='project' and row['project_id']!=project:
+        raise HTTPException(404,'Cover not found.')
+
+
+def purge_projects(core,projects):
+    for project in projects:
+        with environment_operation(core,project):
+            with closing(core.connect()) as db:
+                ids=[a[0] for a in db.execute('SELECT id FROM assets WHERE project_id=?',(project,))]
+            for ident in ids:
+                (storage(core)/'files'/ident).unlink(missing_ok=True)

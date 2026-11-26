@@ -1,0 +1,305 @@
+#!/usr/bin/python3 -I
+"""Execute only as the provisioned project uid. Installed root-owned, not setuid."""
+import json
+import os
+import re
+import shlex
+import stat
+import subprocess
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath
+
+CONFIG = Path("/etc/labcompute/compute-runtime.json")
+SAFE = {"PATH":"/usr/bin:/bin","LC_ALL":"C"}
+MAX = 64 * 1024
+TERMINAL = {"COMPLETED","FAILED","CANCELLED","TIMEOUT","OUT_OF_MEMORY","NODE_FAIL","PREEMPTED","BOOT_FAIL","DEADLINE","REVOKED","SPECIAL_EXIT"}
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Invalid workload or deployment configuration")
+
+
+def trusted(path):
+    path=Path(path)
+    require(path.is_absolute() and path==path.resolve(strict=True))
+    for part in (path,*path.parents):
+        meta=part.stat()
+        require(meta.st_uid==0 and not meta.st_mode & 0o022)
+    return path
+
+
+def run(argv, *, data=None, env=None, timeout=7):
+    result=subprocess.run(argv,input=data,env=env or SAFE,cwd="/",capture_output=True,timeout=timeout,check=True)
+    return result.stdout.decode("utf-8","replace").strip()
+
+
+class PrivacySettingsError(ValueError):
+    """The controller and accounting service must both confirm private accounting before launch."""
+
+
+def accounting_privacy(controller, database):
+    def values(output, key):
+        matches=[value.strip().lower() for line in output.splitlines()
+                 for name,sep,value in [line.partition("=")] if sep and name.strip().lower()==key]
+        if len(matches)!=1:raise PrivacySettingsError()
+        return {v.strip() for v in matches[0].split(",")}
+
+    flags=values(controller,"accountingstoreflags")
+    # Slurm prints (null) or an empty value for unset flags, depending on version.
+    disabled=flags in ({""},{"none"},{"(null)"})
+    if not disabled and not flags<={"no_stdio","job_comment","job_extra","job_kv","resv_kv"}:
+        raise PrivacySettingsError()
+    sections=re.split(r"(?im)^\s*SlurmDBD configuration\s*:\s*$",database)
+    if len(sections)!=2:raise PrivacySettingsError()
+    for source in (controller,sections[1]):
+        if not values(source,"privatedata").intersection({"jobs","all"}):
+            raise PrivacySettingsError()
+
+
+def verify_privacy():
+    try:
+        controller=run(["/usr/bin/scontrol","show","config"],timeout=3)
+        database=run(["/usr/bin/sacctmgr","show","config"],timeout=3)
+        accounting_privacy(controller,database)
+    except (OSError,subprocess.SubprocessError,ValueError):
+        # Config output may contain site credentials. Do not return it in errors or logs.
+        raise PrivacySettingsError() from None
+
+
+def workload_id(value):
+    require(isinstance(value,str) and re.fullmatch(r"[a-f0-9]{32}",value))
+    return value
+
+
+def query(username, jobs):
+    require(isinstance(jobs,list) and 1<=len(jobs)<=2048)
+    names={("lc-"+workload_id(job["id"])):job for job in jobs}
+    names_arg=",".join(names)
+    start=min(datetime.fromisoformat(j["created_at"]).astimezone().strftime("%Y-%m-%d") for j in jobs)
+    queued=run(["/usr/bin/squeue","--noheader","--user="+username,"--name="+names_arg,"--format=%i|%j|%T|%B|%R"])
+    results={}
+    def add(line,accounting):
+        fields=line.split("|",4)
+        if len(fields)!=(4 if accounting else 5):
+            return
+        sched,name,state=fields[:3]
+        host=None if accounting else fields[3]
+        reason=fields[-1]
+        if name not in names or not sched.isdecimal():
+            return
+        job=names[name]; old=results.get(job["id"])
+        require(not old or old["scheduler_id"]==sched)
+        require(not job.get("scheduler_id") or job["scheduler_id"]==sched)
+        if old:return
+        state=state.split()[0].rstrip("+")
+        results[job["id"]]={"scheduler_id":sched,"state":state,"host":host,"reason":reason[:180] if (state=="PENDING" or accounting and state!="COMPLETED") else None}
+    for line in queued.splitlines():add(line,False)
+    missing=[n for n,j in names.items() if j["id"] not in results]
+    if missing:
+        output=run(["/usr/bin/sacct","--noheader","--allocations","--parsable2","--user="+username,
+                    "--name="+",".join(missing),"--starttime="+start,"--format=JobIDRaw,JobName%36,State,ExitCode"])
+        for line in output.splitlines():add(line,True)
+    return results
+
+
+def spool_directory(cfg, username):
+    base=Path(cfg.get("spool","/var/tmp"))
+    require(base.is_absolute() and base.is_dir() and base.resolve()==base and base.stat().st_uid==0)
+    require(not base.stat().st_mode & 0o022 or base.stat().st_mode & stat.S_ISVTX)
+    path=base/("labcompute-"+username)
+    path.mkdir(mode=0o700,exist_ok=True)
+    meta=path.lstat()
+    require(stat.S_ISDIR(meta.st_mode) and meta.st_uid==os.getuid() and meta.st_mode & 0o077==0)
+    return path
+
+
+def checked_script(value):
+    require(isinstance(value,str) and len(value)<=512 and value.endswith(".py"))
+    parts=PurePosixPath(value).parts
+    require(bool(parts) and not PurePosixPath(value).is_absolute() and ".." not in parts
+            and "\\" not in value and all(ord(c)>=32 for c in value))
+    return "/workspace/"+value
+
+
+def checked_mount(raw):
+    require(isinstance(raw,str) and not any(c in raw for c in "\n\r\x00:,"))
+    path=Path(raw)
+    require(path.is_absolute() and path.resolve(strict=True)==path and path.is_dir())
+    return path
+
+
+def launch(cfg, username, payload, spool, env_for_hub=None):
+    verify_privacy()
+    ident=workload_id(payload["id"])
+    project=str(uuid.UUID(payload["project_id"]))
+    require(username=="lc"+uuid.UUID(project).hex[:24] and payload["runtime_user"]==username)
+    owner=payload["owner"]
+    require(isinstance(owner,str) and re.fullmatch(r"[a-z][a-z0-9_-]{1,31}",owner))
+    directory=checked_mount(payload["directory"])
+    root=Path(cfg["data_root"])
+    require(directory==root/"users"/owner/project)
+    image=trusted(cfg["image"])
+    executable=trusted(cfg.get("apptainer","/usr/bin/apptainer"))
+    require(image.is_file() and executable.is_file() and os.access(executable,os.X_OK))
+    # Paths are deployment-owned, not selected by the browser. Mount immutable env snapshots read-only.
+    mounts=["--bind",str(directory)+":/workspace:rw"]
+    env_dirs=[]
+    for idx,raw in enumerate(payload["env_paths"]):
+        path=checked_mount(raw)
+        require(path.parent in {root/"runtime-libs"/"shared",root/"runtime-libs"/project})
+        dest="/lcenv/"+str(idx)
+        mounts+=["--bind",str(path)+":"+dest+":ro"]
+        env_dirs.append(dest)
+    cpus,mem,gpus,minutes=[payload[k] for k in ("cpus","memory_mb","gpus","time_minutes")]
+    for val,mn,mx in ((cpus,1,8192),(mem,64,67108864),(gpus,0,256),(minutes,1,525600)):
+        require(type(val) is int and mn<=val<=mx)
+    sbatch=["/usr/bin/sbatch","--parsable","--nodes=1","--ntasks=1","--job-name=lc-"+ident,"--chdir=/",
+            "--cpus-per-task="+str(cpus),"--mem="+str(mem)+"M","--time="+str(minutes),"--output="+str(spool/(ident+".log")),
+            "--open-mode=append"]
+    if cfg.get("partition"):
+        require(re.fullmatch(r"[A-Za-z0-9_.-]+",cfg["partition"]))
+        sbatch.append("--partition="+cfg["partition"])
+    require(isinstance(cfg.get("node"),str) and re.fullmatch(r"[A-Za-z0-9_.-]+",cfg["node"]))
+    sbatch.append("--nodelist="+cfg["node"])
+    if gpus:
+        gpu_uuid=payload.get("gpu_uuid")
+        if gpu_uuid:
+            gres=cfg.get("gpu_bindings",{}).get(gpu_uuid)
+            require(gpus==1 and isinstance(gres,str) and re.fullmatch(r"[A-Za-z0-9_.-]+",gres))
+            sbatch.append("--gres=gpu:"+gres+":1")
+        else:
+            sbatch.append("--gres=gpu:"+str(gpus))
+    cmd=["/usr/bin/srun","--ntasks=1",str(executable),"exec","--containall","--cleanenv","--no-home",
+         "--no-mount","hostfs,bind-paths,cwd","--pwd","/workspace",*mounts]
+    if env_dirs:
+        cmd+=["--env","PYTHONPATH="+":".join(env_dirs)]
+    if gpus:cmd+=["--nv"]
+    env=SAFE.copy()
+    if payload["kind"]=="job":
+        args=payload.get("args",[])
+        require(isinstance(args,list) and len(args)<=64 and all(isinstance(x,str) and "\x00" not in x and len(x)<=1024 for x in args))
+        cmd+=[str(image),"/usr/bin/env","python3","-s",checked_script(payload["script"]),*args]
+    else:
+        require(payload["kind"]=="jupyter" and isinstance(env_for_hub,dict))
+        # Only the scoped single-user environment is forwarded. Never persist tokens in script/log/registry.
+        for key,value in env_for_hub.items():
+            require(isinstance(key,str) and re.fullmatch(r"JUPYTERHUB_[A-Z0-9_]+",key))
+            require(isinstance(value,str) and len(value)<=16384 and "\x00" not in value)
+            env["APPTAINERENV_"+key]=value
+        cmd+=[str(image),"/usr/bin/env","batchspawner-singleuser","jupyterhub-singleuser",
+              "--ServerApp.root_dir=/workspace","--ServerApp.default_url=/lab"]
+    # sbatch sees only the explicit env dict below. Named --export lists implicitly load
+    # the runtime user's login environment and may hold jobs for non-login project uids.
+    sbatch.append("--export=ALL")
+    body="#!/bin/sh\nset -eu\numask 0007\nexec "+shlex.join(cmd)+"\n"
+    try:
+        reply=run(sbatch,data=body.encode("utf-8"),env=env)
+    except subprocess.CalledProcessError as exc:
+        diagnostics=(exc.stderr or b"").lower()
+        definitive=(b"invalid account", b"invalid qos", b"invalid partition", b"invalid generic resource",
+                    b"requested node configuration is not available", b"violates accounting/qos policy")
+        if any(fragment in diagnostics for fragment in definitive):
+            raise ValueError("Resource or account rejected by Slurm") from None
+        raise
+    sched=reply.split(";",1)[0].strip()
+    if not sched.isdecimal():raise RuntimeError("Awaiting scheduler acknowledgement")
+    return {"scheduler_id":sched}
+
+
+def main(action, payload):
+    import fcntl
+    import pwd
+    os.umask(0o077)
+    username=pwd.getpwuid(os.getuid()).pw_name
+    require(os.getuid()!=0 and re.fullmatch(r"lc[0-9a-f]{24}",username))
+    cfg=json.loads(trusted(CONFIG).read_text("utf-8"))
+    if action=="preflight":
+        try:verify_privacy()
+        except PrivacySettingsError:return {"error":"privacy_configuration"}
+        return {"ok":True}
+    spool=spool_directory(cfg,username)
+    if action=="query":
+        jobs=payload["jobs"]
+        records=query(username,jobs)
+        for job in jobs:
+            ident=workload_id(job["id"])
+            if ident not in records:
+                try:
+                    fd=os.open(spool/(ident+".submission"),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+                except FileNotFoundError:
+                    continue
+                with os.fdopen(fd,"rb") as previous:
+                    require(stat.S_ISREG(os.fstat(fd).st_mode) and os.fstat(fd).st_uid==os.getuid())
+                    saved=previous.read(128)
+                if saved in {b"cancelled",b"rejected"}:
+                    records[ident]={"state":"CANCELLED" if saved==b"cancelled" else "REJECTED","scheduler_id":None}
+        return records
+    ident=workload_id(payload["id"])
+    if action=="logs":
+        try:
+            fd=os.open(spool/(ident+".log"),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        except FileNotFoundError:
+            return {"text":"","truncated":False}
+        with os.fdopen(fd,"rb") as file:
+            meta=os.fstat(fd)
+            require(stat.S_ISREG(meta.st_mode) and meta.st_uid==os.getuid())
+            file.seek(max(0,meta.st_size-MAX)); text=file.read(MAX).decode("utf-8","replace")
+            return {"text":text,"truncated":meta.st_size>MAX}
+    if action!="cancel":
+        require(action in {"submit","hub-submit"} and payload["kind"]==("job" if action=="submit" else "jupyter"))
+    # Reserve the operation once even if the portal loses the acknowledgement or Hub retries.
+    path=spool/(ident+".submission")
+    fd=os.open(path,os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_NONBLOCK,0o600)
+    with os.fdopen(fd,"r+b") as journal:
+        require(stat.S_ISREG(os.fstat(fd).st_mode) and os.fstat(fd).st_uid==os.getuid())
+        fcntl.flock(fd,fcntl.LOCK_EX)
+        saved=journal.read(128).decode()
+        def save(value):
+            journal.seek(0)
+            journal.truncate()
+            journal.write(value.encode())
+            journal.flush()
+            os.fsync(fd)
+        if action=="cancel":
+            item=query(username,[payload]).get(ident)
+            if item:
+                if item["state"] in TERMINAL:return item
+                run(["/usr/bin/scancel","--user="+username,"--name=lc-"+ident,item["scheduler_id"]])
+                return {"state":"STOPPING","scheduler_id":item["scheduler_id"]}
+            if saved and not saved.isdecimal() and saved not in {"cancelled","rejected"}:
+                age=datetime.now(timezone.utc)-datetime.fromisoformat(saved)
+                if age.total_seconds()<120:
+                    return {"state":"STOPPING","reason":"Waiting for scheduler reconciliation"}
+            # Checked both squeue and sacct while holding the submission lock. Fence delayed Hub retries.
+            save("cancelled")
+            return {"state":"CANCELLED"}
+        if saved in {"rejected","cancelled"}:return {"error":"submission_rejected"}
+        if saved.isdecimal():return {"scheduler_id":saved}
+        if saved:
+            records=query(username,[{"id":ident,"created_at":saved}])
+            if ident in records:return {"scheduler_id":records[ident]["scheduler_id"]}
+            raise RuntimeError("Prior submission awaiting reconciliation")
+        save(datetime.now(timezone.utc).isoformat())
+        try:
+            reply=launch(cfg,username,payload,spool,payload.get("singleuser_env"))
+        except PrivacySettingsError:
+            save("rejected")
+            return {"error":"privacy_configuration"}
+        except (ValueError,KeyError,TypeError,OSError):
+            save("rejected")
+            return {"error":"submission_rejected"}
+        save(reply["scheduler_id"])
+        return reply
+
+
+if __name__=="__main__":
+    try:
+        require(len(sys.argv)==2)
+        raw=sys.stdin.buffer.read(262145);require(len(raw)<=262144)
+        print(json.dumps(main(sys.argv[1],json.loads(raw))))
+    except (KeyError,IndexError,TypeError,ValueError,RuntimeError,OSError,subprocess.SubprocessError):
+        print("LabCompute scheduling request could not be completed",file=sys.stderr)
+        sys.exit(1)

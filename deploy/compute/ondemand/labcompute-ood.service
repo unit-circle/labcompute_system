@@ -1,0 +1,13 @@
+[Unit]
+Description=LabCompute authorized Open OnDemand queue gateway
+Requires=labcompute-ood.socket
+
+[Service]
+User=labcompute
+Group=labcompute
+WorkingDirectory=/opt/labcompute
+EnvironmentFile=/etc/labcompute/portal.env
+ExecStart=/opt/labcompute/venv/bin/python -m labcompute.compute_ood --root /var/lib/labcompute
+Restart=on-failure
+PrivateTmp=no
+UMask=0077

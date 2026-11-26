@@ -1,0 +1,2 @@
+#!/bin/sh
+/usr/local/libexec/labcompute-allocation epilog

@@ -1,0 +1,5 @@
+# Verify controller availability on the actual Ubuntu host before enabling.
+CgroupPlugin=cgroup/v2
+ConstrainCores=yes
+ConstrainDevices=yes
+ConstrainRAMSpace=yes

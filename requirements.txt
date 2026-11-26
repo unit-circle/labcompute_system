@@ -1,0 +1,5 @@
+# Python 3.10+ on Ubuntu; validated development versions are recorded in docs/verification.md.
+fastapi>=0.115.6,<1
+pydantic>=2.10,<3
+uvicorn>=0.32.1,<1
+packaging>=24.2

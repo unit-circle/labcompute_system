@@ -1,0 +1,11 @@
+Bootstrap: docker
+From: python:3.11-slim
+
+%post
+    mkdir -p /workspace /lcenv
+    python -m pip install --no-cache-dir "jupyterhub>=5.2,<6" "batchspawner>=1.3,<2" "jupyterlab>=4.2,<5"
+
+%test
+    python -c 'import jupyterhub, batchspawner, jupyterlab'
+    command -v batchspawner-singleuser
+    command -v jupyterhub-singleuser

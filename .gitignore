@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.sqlite*
+*.db
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.token
+.labcompute/
+node_modules/

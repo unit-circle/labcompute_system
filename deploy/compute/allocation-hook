@@ -1,0 +1,59 @@
+#!/usr/bin/python3 -I
+"""External Slurm Prolog/Epilog wrapper. Observation failure must not drain the node."""
+import json
+import os
+import pwd
+import re
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+REGISTRY=Path("/run/labcompute-allocations")
+
+
+def collect(mode):
+    if os.getuid()!=0:return
+    job=os.environ.get("SLURM_JOB_ID","")
+    if not job.isdecimal():return
+    username=os.environ.get("SLURM_JOB_USER") or pwd.getpwuid(int(os.environ["SLURM_JOB_UID"])).pw_name
+    if not re.fullmatch(r"lc[0-9a-f]{24}",username):return
+    REGISTRY.mkdir(mode=0o755,exist_ok=True)
+    if REGISTRY.is_symlink() or REGISTRY.stat().st_uid!=0 or REGISTRY.stat().st_mode&0o022:return
+    path=REGISTRY/(job+".json")
+    if mode=="epilog":
+        path.unlink(missing_ok=True)
+        return
+    if mode!="prolog":return
+    cfg=json.loads(Path("/etc/labcompute/compute-runtime.json").read_text())
+    raw=os.environ.get("SLURM_JOB_GPUS") or os.environ.get("CUDA_VISIBLE_DEVICES") or ""
+    mapping=cfg.get("gpu_indices",{})
+    values=[]
+    tokens=[]
+    for value in raw.split(",") if raw else []:
+        value=value.strip()
+        span=re.fullmatch(r"(\d{1,3})-(\d{1,3})",value)
+        if span:
+            first,last=map(int,span.groups())
+            if not 0<=first<=last<256:return
+            tokens.extend(map(str,range(first,last+1)))
+        else:
+            tokens.append(value)
+    for token in tokens:
+        value=token if token.startswith(("GPU-","MIG-")) else mapping.get(token)
+        if not isinstance(value,str) or not re.fullmatch(r"(GPU|MIG)-[A-Za-z0-9-]+",value):
+            return
+        values.append(value)
+    record={"scheduler_id":job,"runtime_user":username,"allocated_at":time.time(),"uuids":values}
+    with tempfile.NamedTemporaryFile(mode="w",dir=REGISTRY,delete=False) as out:
+        temp=out.name
+        json.dump(record,out)
+        os.fchmod(out.fileno(),0o644)
+    os.replace(temp,path)
+
+
+if __name__=="__main__":
+    try:collect(sys.argv[1])
+    except (OSError,ValueError,KeyError,IndexError):
+        # Slurm treats nonzero Prolog exit as a node failure. Return unknown telemetry instead.
+        print("LabCompute allocation telemetry unavailable",file=sys.stderr)

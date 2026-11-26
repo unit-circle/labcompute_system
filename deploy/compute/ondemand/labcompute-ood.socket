@@ -1,0 +1,11 @@
+[Unit]
+Description=LabCompute Open OnDemand queue gateway
+
+[Socket]
+ListenStream=/run/labcompute-ood.sock
+SocketUser=labcompute
+SocketGroup=labcompute-ood-clients
+SocketMode=0660
+
+[Install]
+WantedBy=sockets.target

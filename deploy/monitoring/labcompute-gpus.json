@@ -1,0 +1,135 @@
+{
+  "uid": "labcompute-node-gpus",
+  "title": "LabCompute · GPU 历史监控",
+  "tags": [
+    "labcompute",
+    "dcgm"
+  ],
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "timezone": "browser",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "GPU 利用率",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "labcompute-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(max by (instance, UUID) ((DCGM_FI_DEV_GPU_UTIL_RATIO{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 1) * 100) or on (instance, UUID) (max by (instance, UUID) ((DCGM_FI_DEV_GPU_UTIL{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 100))",
+          "legendFormat": "{{instance}} · {{UUID}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "显存",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "labcompute-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(max by (instance, UUID) ((DCGM_FI_DEV_FB_USED_BYTES{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 17592186044416)) or on (instance, UUID) (max by (instance, UUID) ((DCGM_FI_DEV_FB_USED{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 16777216) * 1048576)",
+          "legendFormat": "{{instance}} · {{UUID}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "温度",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "labcompute-prom"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(max by (instance, UUID) ((DCGM_FI_DEV_GPU_TEMP_CELSIUS{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 200)) or on (instance, UUID) (max by (instance, UUID) ((DCGM_FI_DEV_GPU_TEMP{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 200))",
+          "legendFormat": "{{instance}} · {{UUID}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "板卡功耗",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "labcompute-prom"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "watt",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(max by (instance, UUID) ((DCGM_FI_DEV_BOARD_POWER_WATTS{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 2000)) or on (instance, UUID) (max by (instance, UUID) ((DCGM_FI_DEV_POWER_USAGE{job=\"labcompute-dcgm\",UUID=~\"GPU-.+\",GPU_I_ID=\"\",GPU_I_PROFILE=\"\",hpc_job=\"\"} >= 0) <= 2000))",
+          "legendFormat": "{{instance}} · {{UUID}}"
+        }
+      ]
+    }
+  ]
+}

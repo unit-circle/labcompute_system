@@ -1,0 +1,34 @@
+# Ubuntu 门户服务
+
+部署对象是已维护的 Ubuntu Server 和现有网络。以下步骤在获准的目标机上由宿主机运维人员执行。对外域名示例是 `labcompute.cc.cd`，DNS、证书和反向代理需要按现场配置。
+
+新节点可从已核对的干净 Git checkout 运行 `bash deploy/portal/install.sh --check` 检查目录、账号和基础工具。确认首次安装后运行 `sudo bash deploy/portal/install.sh --apply https://你的门户域名 群主账号名`。脚本在独立 venv 获取 Python 依赖，创建本节所述服务身份、文件 helper 和 unit，交互设置密码，并检查环回健康端点。已有安装、冲突账号或已有配置会提示使用下面的逐步部署。Slurm、CUDA 驱动、JupyterHub、DNS 和代理由现场运维按各自配置接入。
+
+1. 安装 Python 3.10 或更新版本及 venv。建立仅供服务使用的系统账号 `labcompute`，将代码放在 root 管理的 `/opt/labcompute`，创建 venv 并在其中安装根目录的 `requirements.txt`。让代码与 venv 对服务账号只读。建立该服务账号拥有的 `/var/lib/labcompute`。服务端项目账户及文件 ACL 配置见 [项目隔离](../core/README.md)。
+2. 将 `portal.env.example` 作为 `/etc/labcompute/portal.env` 的起点。设置正式 HTTPS origin、文件 helper 和已部署服务的实际地址。适配器密钥存入受权限保护的文件，环境配置仅保存路径。将 `/etc/labcompute` 设为 `root:labcompute`、模式 `0751`，以便项目身份读取 `root:root 0644` 的 `compute-runtime.json`。`portal.env` 使用 `0640`，独立的 `credentials` 目录限制为 `0750`，其中文件仅向所需的服务账号开放。运维人员在 systemd 环境相同的设置下以服务账号运行 `/opt/labcompute/venv/bin/python -m labcompute --data /var/lib/labcompute owner <账号>`，交互输入首位群主的密码。
+3. 安装同目录的 systemd unit，重新加载 systemd 后启动门户。它绑定到 `127.0.0.1:18747`。将现有 HTTPS 反向代理连接到这个环回地址，或参考 `Caddyfile.example`。门户依靠配置的公开 origin 验证浏览器写请求，在正式模式使用 Secure 的 HttpOnly 会话 cookie。不要将开发模式发布到公网。
+4. 配置指定 systemd 服务时，使用 root 管理的 polkit 规则，API 和规则都按服务名及操作授权。关机和重启为单独的可选能力，需设置 `LABCOMPUTE_ALLOW_POWER=1` 并在宿主机明确授予服务账号适当的 logind/systemd 权限。页面要求重新输入主机名，服务器记录请求。初次联调先验证服务状态查询，不在运行研究任务的机器上做电源测试。
+5. Portainer 使用受限服务凭据，通过固定 endpoint 管理带 `org.labcompute.managed=1`、`org.labcompute.role=platform` 双标签的平台容器。可选模板 JSON 格式为 `{"metrics":{"image":"registry/image@sha256:<64位摘要>","command":["/app/server"],"memory_bytes":536870912,"cpu_limit":1}}`。填入真实镜像摘要并预先将镜像载入 endpoint。模板创建的容器使用只读根、无宿主目录挂载、无特权或外网。成员计算容器由 Slurm 队列分配。
+6. 有 NVIDIA 节点时安装 [监控配置](../monitoring/README.md) 和 [计算适配器](../compute/)。Cockpit 管理链接适合已按对应 OS 权限配置的运维账号。门户管理员的操作由服务端白名单控制。
+
+## 软件环境
+
+安装包可以从 HTTPS 直链或本地文件导入。服务验证格式、版本和目标权限；私有包保存在该项目范围，公共包可供所有项目引用。项目选择软件包时会解析完整的选定版本集合。相同公共组合复用一个只读目录，含私有包的组合放在该项目的专用目录。构建成功后才切换当前环境，运行中的工作负载继续使用启动时选定的目录。
+
+正式构建需要预置 rootless Podman 及 `LABCOMPUTE_BUILD_IMAGE` 指定的本地镜像。镜像 Python 版本、ABI、GPU 用户态库须与 Slurm 的运行镜像匹配，应包含 pip 和允许的源码构建工具。服务账号需要可用的 rootless 用户命名空间和对应的运行时目录。构建容器离线运行，读取相应软件库中已经导入的 wheels。PyTorch 的 CUDA 变体及其依赖应按目标 GPU 驱动和 Python 版本预先导入。源码包构建依赖也需要在镜像或软件库中提供。缺依赖时页面保留原归档并显示失败原因，可补库后重新选用。Windows 本地模式使用 pip 22.2 或更新版本解析兼容的 wheel，解包到独立的开发数据目录。
+
+### 验证构建账号
+
+随附 unit 将构建账号的 HOME 设为 `/var/lib/labcompute-worker`、镜像数据放在 `/var/lib/labcompute-worker/data`，并建立 `/run/labcompute-worker` 作为运行目录。项目备份使用单独的 `/var/lib/labcompute`。为 `labcompute` 分配不与现有映射重叠的 subordinate UID/GID 范围，核对 `newuidmap`、`newgidmap` 和主机 cgroup v2；unit 的 `Delegate=yes` 允许向构建容器施加资源限制。在服务启动后，用实际服务身份和相同环境检查 Podman，并确认已预载配置中锁定摘要的镜像。
+
+```sh
+sudo -u labcompute env HOME=/var/lib/labcompute-worker \
+  XDG_DATA_HOME=/var/lib/labcompute-worker/data XDG_RUNTIME_DIR=/run/labcompute-worker \
+  podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}} {{.Store.GraphRoot}}'
+```
+
+安装验收应看到 rootless 为 true、cgroup 为 v2、GraphRoot 位于项目数据根之外。使用一份已知的小型 wheel 验证发布，再让普通成员在自己的 CPU 作业中导入它；实际 CUDA/PyTorch 版本按节点镜像检查。每次构建默认限制 4 GiB 解包空间、150000 项，共享和私有环境合计默认 40 GiB。大型 CUDA 依赖可在宿主内存、磁盘与配额允许时调整 `LABCOMPUTE_ENV_BUILD_BYTES`、`LABCOMPUTE_ENV_MAX_ENTRIES`、`LABCOMPUTE_ENV_CACHE_BYTES`，再复验构建及并发限制。[Podman 环境信息](https://docs.podman.io/en/latest/markdown/podman-info.1.html) · [Podman 容器运行参数](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
+
+## 运维检查
+
+验证域名下登录、会话注销、停用后拒绝访问；用两个不同项目 UID 检查各自项目及公共环境的文件权限；停掉一个采集器、重启门户并检查页面说明与已有任务。备份覆盖数据库和项目内容，包含用户私有数据和凭据验证信息，使用受控离线存储。后端适配器不可用时 API 返回明确状态，便于逐项接入。

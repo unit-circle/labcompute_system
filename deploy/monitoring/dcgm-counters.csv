@@ -1,0 +1,6 @@
+# DCGM field, Prometheus type, description
+DCGM_FI_DEV_GPU_UTIL, gauge, GPU utilization in percent.
+DCGM_FI_DEV_GPU_TEMP, gauge, GPU temperature in degrees Celsius.
+DCGM_FI_DEV_POWER_USAGE, gauge, Board power draw in watts.
+DCGM_FI_DEV_FB_USED, gauge, Used framebuffer memory in MiB.
+DCGM_FI_DEV_FB_TOTAL, gauge, Total framebuffer memory in MiB.

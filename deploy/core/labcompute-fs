@@ -1,0 +1,153 @@
+#!/usr/bin/python3 -I
+"""Narrow privileged helper; install as root-owned, never run the HTTP service as root."""
+import grp
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import uuid
+from pathlib import Path
+
+SERVICE = "labcompute"
+
+
+def require(ok):
+    if not ok:
+        raise ValueError("Invalid provisioning request or deployment ownership")
+
+
+def admin_program(binary, *args, pass_fds=()):
+    subprocess.run([binary, *args], stdin=subprocess.DEVNULL, check=True, pass_fds=pass_fds,
+                   env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C"})
+
+
+def configured_root():
+    config = Path("/etc/labcompute/filesystem-root")
+    if config.exists():
+        for directory in [config.parent, *config.parents[1:]]:
+            info = directory.lstat()
+            require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+        info = config.lstat()
+        require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022)
+        root = Path(config.read_text().strip())
+    else:
+        root = Path("/var/lib/labcompute")
+    require(root.is_absolute() and root != Path("/") and root.resolve(strict=True) == root)
+    return root
+
+
+def service_dir(path, uid, *, group_writable=False):
+    info = path.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == uid and not info.st_mode & (0o002 if group_writable else 0o022))
+
+
+def project_user(name, marker):
+    try:
+        user = pwd.getpwnam(name)
+    except KeyError:
+        return None
+    require(user.pw_uid != 0 and user.pw_gecos == marker and user.pw_shell == "/usr/sbin/nologin"
+            and grp.getgrgid(user.pw_gid).gr_name == name)
+    return user
+
+
+def update_scheduler(operation, project):
+    config = Path("/etc/labcompute/compute-runtime.json")
+    if not config.exists():
+        return
+    helper = Path("/usr/local/libexec/labcompute-project-slurm")
+    for path in (config, helper):
+        for entry in (path, *path.parents):
+            info = entry.lstat()
+            require(info.st_uid == 0 and not stat.S_ISLNK(info.st_mode) and not info.st_mode & 0o022)
+        require(stat.S_ISREG(path.lstat().st_mode))
+    admin_program(str(helper),operation,project)
+
+
+def set_directory(path, app_uid, runtime_gid, private_library):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        require(os.fstat(fd).st_uid == app_uid)
+        os.fchown(fd, app_uid, runtime_gid)
+        os.fchmod(fd, 0o2750 if private_library else 0o2770)
+        default_acl = "d:u::rwx,d:g::r-x,d:o::---" if private_library else (
+            "d:u::rwx,d:u:" + str(app_uid) + ":rwx,d:g::rwx,d:m::rwx,d:o::---")
+        admin_program("/usr/bin/setfacl", "-m", default_acl, "--", "/proc/self/fd/" + str(fd), pass_fds=(fd,))
+    finally:
+        os.close(fd)
+
+
+def mountpoints():
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        raw = line.split(" ")[4]
+        yield Path(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), raw))
+
+
+def purge_directory(path, app_uid, mounts):
+    if not path.exists() and not path.is_symlink():
+        return
+    service_dir(path, app_uid, group_writable=True)
+    require(path.resolve(strict=True) == path)
+    require(all(point != path and path not in point.parents for point in mounts))
+    require(shutil.rmtree.avoids_symlink_attacks)
+    shutil.rmtree(path)
+
+
+def main():
+    require(os.geteuid() == 0 and os.environ.get("SUDO_USER") == SERVICE and len(sys.argv) == 4)
+    operation, owner, pid = sys.argv[1:]
+    require(operation in ("create", "release") and re.fullmatch(r"[a-z][a-z0-9_-]{1,31}", owner))
+    ident = uuid.UUID(pid)
+    require(str(ident) == pid and ident.version == 4)
+    root = configured_root()
+    app_uid = pwd.getpwnam(SERVICE).pw_uid
+    for path in (root, root / "users", root / "runtime-libs"):
+        service_dir(path, app_uid)
+    account_home = root / "users" / owner
+    if operation == "create" or account_home.exists() or account_home.is_symlink():
+        service_dir(account_home, app_uid)
+    home = root / "users" / owner / pid
+    env = root / "runtime-libs" / pid
+    name = "lc" + ident.hex[:24]
+    marker = "LabCompute project " + pid
+    user = project_user(name, marker)
+    if operation == "create":
+        service_dir(home, app_uid, group_writable=True)
+        service_dir(env, app_uid, group_writable=True)
+        require(Path("/usr/bin/setfacl").is_file())
+        if user is None:
+            admin_program("/usr/sbin/useradd", "--system", "--user-group", "--no-create-home",
+                          "--home-dir", "/nonexistent", "--shell", "/usr/sbin/nologin", "--comment", marker, name)
+            user = project_user(name, marker)
+        set_directory(home, app_uid, user.pw_gid, False)
+        set_directory(env, app_uid, user.pw_gid, True)
+        update_scheduler("create",pid)
+    else:
+        # Workload cancellation is fenced by Core before this call. userdel also refuses busy accounts.
+        update_scheduler("release",pid)
+        if user is not None:
+            admin_program("/usr/sbin/userdel", name)
+        try:
+            leftover = grp.getgrnam(name)
+        except KeyError:
+            leftover = None
+        if leftover is not None:
+            # userdel may retain user-private groups on systems with different login.defs.
+            known_gid = user.pw_gid if user is not None else next(
+                (p.lstat().st_gid for p in (env,home) if p.is_dir() and not p.is_symlink()),None)
+            require(known_gid == leftover.gr_gid and not leftover.gr_mem and
+                    not any(account.pw_gid == known_gid for account in pwd.getpwall()))
+            admin_program("/usr/sbin/groupdel",name)
+        mounts = list(mountpoints())
+        purge_directory(home, app_uid, mounts)
+        purge_directory(env, app_uid, mounts)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
+        sys.exit(str(exc))

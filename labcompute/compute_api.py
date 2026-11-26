@@ -1,0 +1,152 @@
+"""HTTP endpoints for project computation. Authentication belongs to the portal core."""
+import hmac
+import re
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Header, HTTPException, Query, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from .core_api import actor
+from .compute_backends import ComputeUnavailable, ServiceReply
+from .compute_service import Compute
+
+router=APIRouter()
+
+
+class Limits(BaseModel):
+    model_config=ConfigDict(extra="forbid")
+    cpus:int=Field(default=1,ge=1,le=8192)
+    memory_mb:int=Field(default=2048,ge=64,le=67108864)
+    gpus:int=Field(default=0,ge=0,le=256)
+    gpu_uuid:str|None=Field(default=None,max_length=80)
+    time_minutes:int=Field(default=60,ge=1,le=525600)
+
+
+class Job(Limits):
+    script:str=Field(min_length=1,max_length=512)
+    args:list[str]=Field(default_factory=list,max_length=64)
+
+
+class Ticket(BaseModel):
+    code:str=Field(min_length=20,max_length=128)
+    state:str=Field(min_length=20,max_length=128)
+
+
+def install_compute(app):
+    service=Compute(app.state.core)
+    app.state.compute=service
+    app.state.core.before_disable=service.stop_account
+
+    async def unavailable(request,exc):
+        return JSONResponse({"detail": str(exc)},status_code=503,headers={"Cache-Control":"no-store"})
+    app.add_exception_handler(ComputeUnavailable,unavailable)
+    app.add_exception_handler(ServiceReply,unavailable)
+
+
+def svc(request):
+    return request.app.state.compute
+
+
+def launch_key(value):
+    if value and not re.fullmatch(r"[A-Za-z0-9._-]{1,80}",value):
+        raise HTTPException(422,"Invalid idempotency key")
+    return value
+
+
+@router.get("/compute")
+def dashboard(request: Request):
+    return svc(request).dashboard(actor(request))
+
+
+@router.get("/compute/history")
+def gpu_history(request:Request,uuid:str=Query(pattern=r"^GPU-[A-Za-z0-9-]{1,64}$"),minutes:int=Query(60,ge=5,le=1440)):
+    actor(request)
+    return svc(request).dcgm.history(uuid,minutes)
+
+
+@router.get("/projects/{project_id}/jobs")
+def jobs(project_id:str,request:Request):
+    return svc(request).jobs(actor(request)["id"],project_id)
+
+
+@router.post("/projects/{project_id}/jobs", status_code=201)
+def start_job(project_id:str,body:Job,request:Request,idempotency_key:str|None=Header(None)):
+    if any(len(arg)>1024 or "\0" in arg for arg in body.args):
+        raise HTTPException(422,"Invalid script argument")
+    s=svc(request)
+    return s.public(s.create(actor(request),project_id,"job",body.model_dump(),launch_key(idempotency_key)))
+
+
+@router.post("/projects/{project_id}/jobs/{job_id}/cancel")
+def cancel_job(project_id:str,job_id:str,request:Request):
+    return svc(request).cancel(actor(request)["id"],project_id,job_id)
+
+
+@router.get("/projects/{project_id}/jobs/{job_id}/logs")
+def job_logs(project_id:str,job_id:str,request:Request):
+    return svc(request).logs(actor(request)["id"],project_id,job_id)
+
+
+@router.get("/projects/{project_id}/jupyter")
+def project_jupyter(project_id:str,request:Request):
+    return svc(request).jupyter(actor(request)["id"],project_id)
+
+
+@router.post("/projects/{project_id}/jupyter",status_code=202)
+def start_jupyter(project_id:str,body:Limits,request:Request,idempotency_key:str|None=Header(None)):
+    s=svc(request); user=actor(request)
+    s.create(user,project_id,"jupyter",body.model_dump(),launch_key(idempotency_key))
+    return s.jupyter(user["id"],project_id)
+
+
+@router.delete("/projects/{project_id}/jupyter")
+def stop_jupyter(project_id:str,request:Request):
+    return svc(request).stop_jupyter(actor(request)["id"],project_id)
+
+
+def bridge(request):
+    s=svc(request)
+    expected=s.hub.bridge
+    if not expected or not hmac.compare_digest(request.headers.get("Authorization",""),"Bearer "+expected):
+        raise HTTPException(403,"Hub service authentication required")
+    return s
+
+
+@router.get("/compute/hub-login")
+def hub_login(request:Request,state:str):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,128}",state):
+        raise HTTPException(400,"Invalid login state")
+    s=svc(request)
+    if not s.hub.available:
+        raise HTTPException(503,"JupyterHub is not configured")
+    try:
+        ticket=s.issue_ticket(actor(request)["id"],state)
+    except HTTPException as exc:
+        if exc.status_code not in {401,403}:raise
+        return RedirectResponse(s.hub.portal+"/?"+urlencode({"hub_login":state}),303,
+                                headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+    destination=s.hub.public+"/hub/labcompute-callback?"+urlencode({"code":ticket,"state":state})
+    return RedirectResponse(destination,303,headers={"Cache-Control":"no-store","Referrer-Policy":"no-referrer"})
+
+
+@router.post("/internal/compute/hub-exchange")
+def hub_exchange(body:Ticket,request:Request):
+    return {"name":bridge(request).exchange_ticket(body.code,body.state)}
+
+
+@router.get("/internal/compute/spawn/{workload}")
+def spawn_spec(workload:str,request:Request):
+    s=bridge(request)
+    row=s.get(workload)
+    if row["kind"]!="jupyter" or row["state"] not in {"SUBMITTING","PENDING"}:
+        raise HTTPException(409,"No active portal launch intent")
+    s.core.user(row["owner"])
+    return s.spec(row)
+
+
+@router.get("/internal/compute/identity/{username}")
+def hub_identity(username:str,request:Request):
+    service=bridge(request)
+    user=service.core.user(username)
+    return {"name":user["id"]}

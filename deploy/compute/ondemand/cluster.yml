@@ -1,0 +1,8 @@
+---
+v2:
+  metadata:
+    title: LabCompute Slurm
+  job:
+    adapter: slurm
+    cluster: labcompute
+    bin: /usr/bin

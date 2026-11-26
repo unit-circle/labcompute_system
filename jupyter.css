@@ -1,0 +1,20 @@
+.jp-panel{display:grid;gap:14px}
+.jp-head,.jp-footer{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+.jp-panel h2,.jp-panel h3{margin:0;line-height:1.3}
+.jp-panel h2{font-size:clamp(22px,2.2vw,30px);font-weight:850}
+.jp-panel h3{font-size:19px;font-weight:800}
+.jp-panel p{color:var(--soft);font-size:15px;line-height:1.6;font-weight:650;margin:0}
+.jp-status{display:inline-flex;gap:7px;align-items:center;border:1px solid var(--line);border-radius:7px;padding:6px 10px;background:var(--muted-surface);font-size:15px}
+.jp-status:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--soft)}
+.jp-on{color:var(--success)}.jp-on:before{background:var(--success)}
+.jp-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:0;gap:1px;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--line)}
+.jp-facts>div{padding:12px 15px;background:var(--raised);min-width:0}
+.jp-facts dt,.jp-hub label{font-size:15px;font-weight:750;color:var(--soft);margin:0 0 6px}
+.jp-facts dd{margin:0;color:var(--text);font:750 17px/1.4 var(--font);overflow-wrap:anywhere}
+.jp-panel select,.jp-panel input{min-height:41px;max-width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 9px;background:var(--input);color:var(--text);font:700 16px var(--font)}
+.jp-footer .actions{display:flex;gap:8px;flex-wrap:wrap}
+.jp-connect{padding-top:16px;border-top:1px solid var(--line)}
+.jp-connect .actions{display:flex;flex-wrap:wrap;gap:8px}.jp-open{text-decoration:none}
+.jp-connect pre{background:var(--input);border:1px solid var(--line);padding:12px 14px;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--accent);font:650 16px/1.6 var(--mono);user-select:all}
+.jp-hub{margin-top:14px}.jp-hub label{display:block}.jp-hub>div{display:flex;gap:8px;flex-wrap:wrap}.jp-hub input{flex:1 1 220px;min-width:0}
+@media(max-width:560px){.jp-facts{grid-template-columns:minmax(0,1fr)}.jp-footer{align-items:start}.jp-footer .actions{width:100%}.jp-hub>.btn{width:100%}}
