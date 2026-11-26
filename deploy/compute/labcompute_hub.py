@@ -23,6 +23,10 @@ from tornado.httpclient import AsyncHTTPClient, HTTPRequest
 from traitlets import Unicode
 
 
+TERMINAL_JOBS={"COMPLETED","FAILED","CANCELLED","TIMEOUT","OUT_OF_MEMORY","NODE_FAIL","PREEMPTED","BOOT_FAIL",
+               "DEADLINE","REVOKED","SPECIAL_EXIT","REJECTED"}
+
+
 def setting(name):
     value=os.environ[name].rstrip("/")
     parsed=urlsplit(value)
@@ -120,6 +124,15 @@ class PortalSlurmSpawner(SlurmSpawner):
     ip=Unicode("127.0.0.1").tag(config=True)
     lc_launch=None
     lc_reported_port=None
+    lc_start_task=None
+
+    async def start(self):
+        self.lc_reported_port=None
+        self.lc_start_task=asyncio.current_task()
+        try:
+            return await super().start()
+        finally:
+            self.lc_start_task=None
 
     def state_gethost(self):
         # Hub, proxy and all project kernels use the same compute host's loopback interface.
@@ -139,8 +152,8 @@ class PortalSlurmSpawner(SlurmSpawner):
         self.lc_reported_port=None
         super().clear_state()
 
-    async def helper(self,action,payload):
-        uid=self.lc_launch["uid"]
+    async def helper(self,action,payload,*,uid=None):
+        uid=uid or self.lc_launch["uid"]
         if not re.fullmatch(r"lc[0-9a-f]{24}",uid):raise RuntimeError("Invalid project identity")
         proc=await asyncio.create_subprocess_exec("/usr/bin/sudo","-n","-u",uid,"--","/usr/local/libexec/labcompute-slurm",action,
                   env={"PATH":"/usr/bin:/bin","LC_ALL":"C"},cwd="/",stdin=asyncio.subprocess.PIPE,
@@ -173,21 +186,45 @@ class PortalSlurmSpawner(SlurmSpawner):
 
     async def query_job_status(self):
         if not self.lc_launch:return JobStatus.NOTFOUND
+        launch=self.lc_launch
+        request=self.lookup()
         try:
-            record=(await self.helper("query",{"jobs":[self.lookup()]})).get(self.lc_launch["id"])
+            record=(await self.helper("query",{"jobs":[request]},uid=launch["uid"])).get(request["id"])
         except (RuntimeError,OSError,asyncio.TimeoutError):
             return JobStatus.UNKNOWN
+        if self.lc_launch is not launch:return JobStatus.NOTFOUND
         if not record:return JobStatus.UNKNOWN
         state=record["state"]
         self.job_status=state+" "+str(record.get("host") or "")
         if state in {"RUNNING","COMPLETING"}:
-            if self.lc_reported_port and not self.port:
-                uid=pwd.getpwnam(self.lc_launch["uid"]).pw_uid
-                if owns_listener(self.lc_reported_port,uid):
-                    self.port=self.lc_reported_port
+            # BatchSpawner.start stops calling query_job_status after its first RUNNING.
+            # Its singleuser wrapper reports the port before Jupyter binds it. Keep only
+            # the startup poll pending until the project UID owns that listener. Recovery,
+            # health polling and stop must continue to see the scheduler's actual state.
+            if asyncio.current_task() is self.lc_start_task:
+                port=self.lc_reported_port
+                if not port or not owns_listener(port,pwd.getpwnam(self.lc_launch["uid"]).pw_uid):
+                    return JobStatus.PENDING
+                self.port=port
             return JobStatus.RUNNING
         if state in {"PENDING","CONFIGURING","SUSPENDED","REQUEUED","REQUEUE_FED"}:return JobStatus.PENDING
-        return JobStatus.NOTFOUND
+        return JobStatus.NOTFOUND if state in TERMINAL_JOBS else JobStatus.UNKNOWN
 
     async def cancel_batch_job(self):
         if self.lc_launch:await self.helper("cancel",self.lookup())
+
+    async def stop(self,now=False):
+        if not self.lc_launch:return
+        uid=self.lc_launch["uid"]
+        request=self.lookup()
+        reply=await self.helper("cancel",request,uid=uid)
+        # A queued job may stay PENDING after scancel acknowledges. Hub discards
+        # spawner state on return, so wait for the broker's terminal receipt.
+        while not now and reply["state"] not in TERMINAL_JOBS:
+            await asyncio.sleep(self.startup_poll_interval)
+            jobs=await self.helper("query",{"jobs":[request]},uid=uid)
+            reply=jobs.get(request["id"])
+            if not reply:
+                # No scheduler record yet: reconcile the submission journal and
+                # fence any delayed Hub retry under the original project identity.
+                reply=await self.helper("cancel",request,uid=uid)

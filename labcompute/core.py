@@ -21,6 +21,7 @@ from typing import Callable, Iterator
 
 from starlette.exceptions import HTTPException
 
+from .account_names import DEVICE_NAME, valid_account_name
 from .runtimes import RuntimeConfigError, UnknownRuntime, public_runtimes, resolve_runtime
 
 
@@ -30,9 +31,7 @@ class CoreError(HTTPException):
 
 SESSION_TTL = 12 * 3600
 TEXT_LIMIT = 4 * 1024 * 1024
-ACCOUNT_ID = re.compile(r"[a-z][a-z0-9_-]{1,31}\Z")
 INVALID_PART = re.compile(r'[<>:"\\|?*\x00-\x1f\x7f]')
-DEVICE_NAME = re.compile(r"(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$", re.I)
 PROJECT_KIND = {"robot", "turbine", "chips", "general"}
 POSIX_FD = os.name == "posix" and os.open in os.supports_dir_fd
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
@@ -381,7 +380,7 @@ class Core:
         return actor, row
 
     def _create_account(self, db, username, label, role, salt, verifier):
-        if not ACCOUNT_ID.fullmatch(username) or DEVICE_NAME.fullmatch(username):
+        if not valid_account_name(username):
             raise CoreError(422, "Account must start with a lowercase letter and use 2–32 letters, digits, _ or -")
         label = validate_label(label)
         if db.execute("SELECT 1 FROM users WHERE id=?", (username,)).fetchone():

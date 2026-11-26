@@ -4,6 +4,14 @@ set -euo pipefail
 mode=${1:---check}
 case "$mode" in --apply|--check) ;; *) echo 'Usage: install.sh [--check | --apply https://portal.example.org ownername]' >&2; exit 2 ;; esac
 source_root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+if [[ $mode == --apply ]]; then
+    [[ $# == 3 ]] || { echo 'Supply the HTTPS origin and first owner name.' >&2; exit 2; }
+    origin=$2
+    owner=$3
+    [[ $origin =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || { echo 'Invalid HTTPS origin.' >&2; exit 2; }
+    [[ -z $(git -C "$source_root" status --porcelain --untracked-files=no) ]] || { echo 'Use a clean reviewed commit.' >&2; exit 1; }
+    python3 -I -B "$source_root/labcompute/account_names.py" "$owner" || exit 2
+fi
 release=$(git -C "$source_root" rev-parse HEAD)
 app=/opt/labcompute
 config=/etc/labcompute
@@ -40,17 +48,10 @@ if [[ $mode == --check ]]; then
     echo 'Preflight passed. Apply creates service identity, private data root, Python venv, helper and systemd unit.'
     exit 0
 fi
-[[ $EUID == 0 && $# == 3 ]] || { echo 'Run --apply as root with HTTPS origin and first owner name.' >&2; exit 2; }
-origin=$2
-owner=$3
-[[ $origin =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ && $owner =~ ^[a-z][a-z0-9_-]{1,31}$ ]] || { echo 'Invalid HTTPS origin or owner name.' >&2; exit 2; }
-[[ -z $(git -C "$source_root" status --porcelain --untracked-files=no) ]] || { echo 'Use a clean reviewed commit.' >&2; exit 1; }
+[[ $EUID == 0 ]] || { echo 'Run --apply as root.' >&2; exit 2; }
 # Build a root-owned release. Keep its path stable for Python venv entry-point shebangs.
 stage=$(mktemp -d /opt/labcompute-release.XXXXXX)
-git -C "$source_root" archive "$release" | tar --extract --directory="$stage" --no-same-owner --no-same-permissions
-python3 -m venv "$stage/venv"
-"$stage/venv/bin/python" -m pip install --only-binary=:all: -r "$stage/requirements.txt"
-chmod 0755 "$stage"
+bash "$source_root/deploy/portal/prepare-release.sh" "$source_root" "$release" "$stage"
 ln -sT "$stage" "$app"
 groupadd --system labcompute
 useradd --system --gid labcompute --home-dir "$worker" --shell /usr/sbin/nologin labcompute

@@ -128,6 +128,9 @@ class Slurm:
 
 
 class Hub:
+    # Hub may wait ten seconds for a named server before replying with HTTP 202.
+    lifecycle_timeout = 20
+
     def __init__(self):
         self.api = base_url(os.environ.get("LABCOMPUTE_HUB_API_URL"))
         self.public = base_url(os.environ.get("LABCOMPUTE_HUB_URL"))
@@ -163,11 +166,13 @@ class Hub:
         except ServiceReply as exc:
             if exc.status != 409:
                 raise
-        request_json("JupyterHub","POST",self.api+self.path(owner,project_id),self.token,{"workload":workload})
+        request_json("JupyterHub", "POST", self.api + self.path(owner, project_id), self.token,
+                     {"workload": workload}, timeout=self.lifecycle_timeout)
 
     def stop(self, owner, project_id):
         if self.query(owner,project_id) not in {"STOPPED","STOPPING"}:
-            request_json("JupyterHub","DELETE",self.api+self.path(owner,project_id),self.token)
+            request_json("JupyterHub", "DELETE", self.api + self.path(owner, project_id), self.token,
+                         timeout=self.lifecycle_timeout)
 
     def link(self, owner, project_id):
         # The authenticated Hub redirects ready named servers to the correct user origin.

@@ -87,7 +87,7 @@ GET /api/compute/history 按设备 UUID 返回最近 5 至 1440 分钟的测量�
 
 Hub 中安装 JupyterHub 5.x、batchspawner 1.3.x 及 jupyterhub-idle-culler 1.x，单用户镜像的 JupyterHub 和 batchspawner 应匹配 Hub 版本，并装入 JupyterLab、Python kernel。安装 root 所有的 labcompute_hub.py 到 Hub 环境的 Python 路径，把 jupyterhub_config.py 的站点设置与现有 Hub 配置合并。保留现场反向代理、TLS 配置、Hub 数据库和 cookie secret。
 
-将 labcompute_ports.py 与 labcompute_hub.py 一同放到 Hub 的受信任 Python 路径。单机 Hub、反向代理、计算任务共享主机网络。Hub 端口回调仅接受当前启动凭据上报的一个端口。Hub 还读取 /proc/net/tcp 和 /proc/net/tcp6，核实监听套接字属于目标工程 UID 后才注册路由。生产服务需保留其网络命名空间和这些只读视图。升级 batchspawner 时须核对此回调的注册与接口。
+将 labcompute_ports.py 与 labcompute_hub.py 一同放到 Hub 的受信任 Python 路径。单机 Hub、反向代理、计算任务共享主机网络。Hub 端口回调仅接受当前启动凭据上报的一个端口。Slurm 开始运行和 Notebook 开始监听之间可能有一段间隔。这段时间门户显示启动中，Hub 会重复读取 `/proc/net/tcp` 和 `/proc/net/tcp6`，核实监听套接字属于目标项目 UID 后才注册路由。门户给启动和停止请求各留出 20 秒接收 Hub 回执。返回 HTTP 202 后，成员可在项目页继续查看状态，直至连接命令出现或资源释放。生产服务需保留其网络命名空间和这些只读视图。升级 batchspawner 时须核对此回调的注册与接口。
 
 | 变量 | 使用方与用途 |
 |---|---|

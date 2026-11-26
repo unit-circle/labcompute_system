@@ -16,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs,urlsplit
 from unittest.mock import patch
 
-from labcompute.compute_backends import Dcgm, Hub, unique_bindings
+from labcompute.compute_backends import Dcgm, Hub, request_json, unique_bindings
 from labcompute.compute_metrics import NodeMetrics
 from labcompute.compute_ood import dispatch
 
@@ -48,7 +48,9 @@ class MetricsAdapterTest(unittest.TestCase):
             def do_GET(self):
                 self.assert_auth()
                 if self.path!="/hub/api/users/alice":return self.response(404)
-                servers={"project":{"ready":True}} if type(self).state=="ready" else {}
+                state = type(self).state
+                servers = {} if state == "absent" else {"project": {
+                    "ready": state == "ready", "pending": state if state in {"spawn", "stop"} else None}}
                 return self.response(200,{"servers":servers})
             def assert_auth(self):
                 if self.headers["Authorization"]!="Bearer "+secret:raise AssertionError("missing auth")
@@ -57,12 +59,12 @@ class MetricsAdapterTest(unittest.TestCase):
                 payload=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if self.path=="/hub/api/users/alice":return self.response(409)
                 if self.path=="/hub/api/users/alice/servers/project" and payload=={"workload":"approved-launch"}:
-                    type(self).state="ready";return self.response(202)
+                    type(self).state="spawn";return self.response(202)
                 return self.response(404)
             def do_DELETE(self):
                 self.assert_auth()
                 if self.path!="/hub/api/users/alice/servers/project":return self.response(404)
-                type(self).state="absent";return self.response(204)
+                type(self).state="stop";return self.response(202)
         secret=secrets.token_urlsafe()
         with ThreadingHTTPServer(("127.0.0.1",0),HubServer) as server:
             thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -71,11 +73,20 @@ class MetricsAdapterTest(unittest.TestCase):
                 hub.portal="https://portal.example.invalid";hub.public="https://hub.example.invalid"
                 hub.token=secret;hub.bridge=secrets.token_urlsafe()
                 self.assertEqual(hub.query("alice","project"),"STOPPED")
-                hub.start("alice","project","approved-launch")
-                self.assertEqual(hub.query("alice","project"),"RUNNING")
-                self.assertEqual(hub.query("alice","another-project"),"STOPPED")
-                hub.stop("alice","project")
-                self.assertEqual(hub.query("alice","project"),"STOPPED")
+                with patch("labcompute.compute_backends.request_json", wraps=request_json) as http:
+                    hub.start("alice","project","approved-launch")
+                    self.assertEqual(hub.query("alice","project"),"PENDING")
+                    HubServer.state = "ready"
+                    self.assertEqual(hub.query("alice","project"),"RUNNING")
+                    self.assertEqual(hub.query("alice","another-project"),"STOPPED")
+                    hub.stop("alice","project")
+                    self.assertEqual(hub.query("alice","project"),"STOPPING")
+                    HubServer.state = "absent"
+                    self.assertEqual(hub.query("alice","project"),"STOPPED")
+                lifecycle = [call for call in http.call_args_list if "/servers/" in call.args[2]]
+                self.assertEqual([call.args[1] for call in lifecycle], ["POST", "DELETE"])
+                for call in lifecycle:
+                    self.assertGreater(call.kwargs["timeout"], 10)
             finally:
                 server.shutdown();thread.join()
 
