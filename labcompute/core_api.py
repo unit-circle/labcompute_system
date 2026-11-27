@@ -83,18 +83,22 @@ class TextFile(Folder):
     new_path: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
+def session_info(user):
+    return {"user": user, "capabilities": {"detected_gpu_preferences": True}}
+
+
 @router.post("/auth/login")
 def login(request: Request, body: Login, response: Response):
     token, user = core(request).login(body.username, body.password, request.client.host if request.client else "")
     response.set_cookie(COOKIE, token, max_age=SESSION_TTL, path="/api", httponly=True, samesite="lax",
                         secure=getattr(request.app.state, "cookie_secure", request.url.scheme == "https"))
     response.headers["Cache-Control"] = "no-store"
-    return {"user": user}
+    return session_info(user)
 
 
 @router.get("/auth/me")
 def me(request: Request):
-    return {"user": core(request).session(request.cookies.get(COOKIE))}
+    return session_info(core(request).session(request.cookies.get(COOKIE)))
 
 
 @router.post("/auth/logout", status_code=204)
@@ -153,9 +157,14 @@ def create_project(request: Request, body: NewProject):
 
 def check_device(request,user,device):
     if isinstance(device,str) and device.startswith("GPU-"):
-        compute=getattr(request.app.state,"compute",None)
-        if not compute or not any(entry["uuid"]==device for entry in compute.dashboard(user)["gpu_choices"]):
-            raise CoreError(422,"This GPU is currently unavailable for individual scheduling")
+        compute = getattr(request.app.state, "compute", None)
+        if not compute:
+            raise CoreError(503, "GPU inventory is unavailable")
+        inventory = compute.dashboard(user)
+        if not any(card["uuid"] == device for card in inventory["gpus"]):
+            if "nvidia_smi_unavailable" in inventory["errors"]:
+                raise CoreError(503, "GPU inventory could not confirm this device")
+            raise CoreError(422, "This GPU was not detected on the server")
 
 
 @router.get("/projects/{project_id}")

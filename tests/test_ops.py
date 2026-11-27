@@ -191,6 +191,15 @@ class TestOps(unittest.TestCase):
                         self.assertNotIn(SENSITIVE,json.dumps(data))
                         return data
                     summary=read('/ops')
+                    self.assertIn('network_sampled_at', summary['node'])
+                    sample=read('/ops/network')
+                    self.assertIn('network', sample)
+                    self.assertIn('sample_interval_seconds', sample)
+                    for row in sample['network']:
+                        self.assertIn('receive_bytes_per_second',row)
+                        self.assertIn('send_bytes_per_second',row)
+                    read('/ops/network',403,member)
+                    read('/ops/network',401,'')
                     self.assertEqual(len(fixture.paths),1,'Summary made an eager Docker inspect request')
                     images={r['reference']:r for r in summary['images']}
                     self.assertEqual(set(images),{'managed:v1',TEMPLATE})
@@ -208,6 +217,7 @@ class TestOps(unittest.TestCase):
                     core.change_password('operator',password,operator_password)
                     core.update_account('chief','operator',role='admin')
                     operator=core.login('operator',operator_password)[0]
+                    read('/ops/network',token=operator)
                     self.assertEqual(read(container,token=operator)['gpu'],device['gpu'])
                     self.assertEqual(read('/ops/images/'+images[TEMPLATE]['key'],token=operator)['id'],IMAGE_ID)
                     fixture.host_config={}

@@ -13,15 +13,6 @@ export async function accountsView({user,signal}){
 }
 const textState=v=>v===true?t('已连接','Available'):v===false?t('未配置或不可用','Unavailable'):esc(v?.reason??v?.state??v??'—');
 const nodeFact=(k,v)=>'<div><dt>'+esc(k)+'</dt><dd>'+v+'</dd></div>';
-function detailValues(fields) {
-  if(fields==null)return '—';
-  if(typeof fields!=='object')return esc(fields);
-  return Object.entries(fields).map(([k,v])=>{
-    if(v===null||v===undefined)return '';
-    if(typeof v==='object')return '<div><b>'+esc(k)+'</b> '+detailValues(v)+'</div>';
-    return '<span class="kv-detail">'+esc(k)+' '+(/bytes/i.test(k)?humanBytes(v):esc(v))+'</span>';
-  }).join('')||'—';
-}
 function auditPanel(items){
   const actions={create:t('已创建','Created'),enable:t('已启用','Enabled'),disable:t('已停用','Disabled'),role:t('已更新','Updated'),password:t('已更新','Updated'),delete:t('已删除','Deleted'),requested:t('已请求','Requested'),accepted:t('已接受','Accepted'),failed:t('失败','Failed'),created:t('已创建','Created'),deleted:t('已删除','Deleted')};
   const rows=items.map(r=>{
@@ -71,6 +62,63 @@ function inspectPanel(action,id){
     }});
 }
 
+const netStates={
+  up:['已连接','Up'],down:['未连接','Down'],dormant:['休眠','Dormant'],
+  lowerlayerdown:['底层链路断开','Lower layer down'],notpresent:['设备未接入','Not present'],
+  testing:['测试中','Testing'],unknown:['未知','Unknown']
+};
+function networkRows(rows){
+  const rate=n=>n==null?'—':esc(humanBytes(n))+'/s';
+  const hasTraffic=n=>Number(n.received_bytes>0||n.sent_bytes>0);
+  return [...rows].sort((a,b)=>Number(b.state==='up')-Number(a.state==='up')||hasTraffic(b)-hasTraffic(a)||a.name.localeCompare(b.name)).map(n=>{
+    const state=netStates[n.state]??netStates.unknown;
+    return '<tr><th scope="row">'+esc(n.name)+'</th><td><span class="live-pill '+(n.state==='up'?'good':'')+'">'+t(...state)+'</span></td>'+
+      '<td class="net-rate">'+rate(n.receive_bytes_per_second)+'</td><td class="net-rate">'+rate(n.send_bytes_per_second)+'</td>'+
+      '<td>'+esc(humanBytes(n.received_bytes))+'</td><td>'+esc(humanBytes(n.sent_bytes))+'</td></tr>';
+  }).join('');
+}
+function networkTime(stamp,interval){
+  if(!stamp)return t('当前服务仅提供网卡清单，更新服务后可读取实时速率。','Update the portal service to see live interface rates.');
+  const updated=t('采样于 ','Sampled at ')+localTime(stamp);
+  return updated+' · '+(interval==null?t('等待第二次采样以计算速率','Waiting for a second sample to calculate rates'):
+    t('采样间隔 ','Sample interval ')+Number(interval).toLocaleString(undefined,{maximumFractionDigits:1})+' s');
+}
+function networkPanel(node){
+  const rows=Array.isArray(node.network)?node.network:[];
+  const columns=[t('网卡','Interface'),t('连接状态','Link'),t('↓ 接收速率','↓ Receive rate'),t('↑ 发送速率','↑ Send rate'),t('累计接收','Received total'),t('累计发送','Sent total')];
+  return '<section class="live-card live-network" data-network-panel aria-labelledby="network-title">'+
+    '<div class="sectionhead"><h2 id="network-title">'+t('主机网络','Host network')+'</h2>'+
+    (node.network_sampled_at?btn('ops-network-refresh',t('刷新网卡','Refresh interfaces')):'')+'</div>'+
+    '<p data-net-time>'+esc(networkTime(node.network_sampled_at,node.network_sample_interval_seconds))+'</p>'+
+    '<div class="table-wrap net-table" role="region" aria-labelledby="network-title" tabindex="0"><table><thead><tr>'+
+    columns.map(col=>'<th scope="col">'+col+'</th>').join('')+'</tr></thead><tbody>'+networkRows(rows)+'</tbody></table></div>'+
+    '<p data-net-empty'+(rows.length?' hidden':'')+'>'+t('未读取到网卡。','No interfaces reported.')+'</p>'+
+    '<p class="live-problem" data-net-error role="status" hidden></p></section>';
+}
+const networkRequests=new WeakMap();
+export async function refreshNetwork(ctx){
+  const panel=document.querySelector('[data-network-panel]');
+  if(!panel||ctx.signal.aborted||!panel.querySelector('[data-action="ops-network-refresh"]'))return;
+  if(networkRequests.has(panel))return networkRequests.get(panel);
+  const task=(async()=>{
+    const error=panel.querySelector('[data-net-error]');
+    try{
+      const sample=await api('/ops/network',{signal:ctx.signal});
+      if(ctx.signal.aborted||!panel.isConnected)return;
+      panel.querySelector('tbody').innerHTML=networkRows(sample.network);
+      panel.querySelector('[data-net-empty]').hidden=Boolean(sample.network.length);
+      panel.querySelector('[data-net-time]').textContent=networkTime(sample.sampled_at,sample.sample_interval_seconds);
+      error.hidden=true;
+    }catch(e){
+      if(ctx.signal.aborted||!panel.isConnected)return;
+      error.textContent=t('网卡刷新失败，表中保留上次采样。','Refresh failed. Showing the last interface sample.')+' '+e.message;
+      error.hidden=false;
+    }
+  })();
+  networkRequests.set(panel,task);
+  try{await task}finally{networkRequests.delete(panel)}
+}
+
 export async function opsView({signal}){
   const info=await api('/ops',{signal}),node=info.node??{},cap=info.capabilities??{},links=info.links??{};
   const services=info.services??[],containers=info.containers??[],templates=info.templates??[];
@@ -78,7 +126,7 @@ export async function opsView({signal}){
     Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
     '<dl class="live-facts">'+nodeFact(t('操作系统','Operating system'),esc(node.platform??'—'))+nodeFact(t('逻辑处理器','Logical processors'),esc(node.cpu_count??'—'))+nodeFact(t('物理内存','Memory'),humanBytes(node.memory_bytes))+
     nodeFact(t('可用内存','Available memory'),humanBytes(node.memory_available_bytes))+nodeFact(t('磁盘占用','Disk usage'),humanBytes(node.disk?.used)+' / '+humanBytes(node.disk?.total))+
-    nodeFact(t('网络','Network'),Array.isArray(node.network)?(node.network.map(n=>'<div>'+esc(n.name)+' <small>↓ '+humanBytes(n.received_bytes)+' ↑ '+humanBytes(n.sent_bytes)+'</small></div>').join('')||'—'):detailValues(node.network))+'</dl></section>'+
+    '</dl></section>'+networkPanel(node)+
     '<div class="live-admin-grid"><section class="live-card"><div class="sectionhead"><h2>'+t('系统服务','System services')+'</h2><span class="live-pill">'+textState(cap.systemd)+'</span></div>'+
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('受管容器','Managed containers')+'</h2><span class="live-pill">'+textState(cap.portainer)+'</span></div>'+(cap.portainer&&templates.length?btn('ops-create',t('从模板创建容器','Create from template'),'',true):'')+

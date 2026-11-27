@@ -8,7 +8,8 @@ export function preferenceLabel(p){
   const device=preferredDevice(p);
   if(device==='cpu')return 'CPU';
   if(device==='auto')return t('自动分配 GPU','Automatic GPU allocation');
-  if(device==='legacy')return t('原 GPU 编号 ','Previous GPU index ')+p.gpu+' · '+t('待确认','Needs confirmation');
+  if(device==='legacy')return p.preferred_device==null?'GPU '+p.gpu+' · '+t('按编号保存','Saved by index'):
+    t('原 GPU 编号 ','Previous GPU index ')+p.gpu+' · '+t('待确认','Needs confirmation');
   return device;
 }
 export function deviceOptions(snapshot){
@@ -20,6 +21,71 @@ export function deviceOptions(snapshot){
     options.push([uuid,name]);
   }
   return options;
+}
+
+function projectDevicePicker(ctx,snapshot,project){
+  const capabilities=snapshot?.capabilities;
+  const stable=ctx.detectedGpuPreferences||capabilities?.project_device_preferences===true||project?.preferred_device!=null;
+  const indexed=!stable&&typeof capabilities?.slurm==='boolean';
+  const cards=new Map((snapshot?.gpus??[]).filter(card=>/^GPU-[A-Za-z0-9-]{1,64}$/.test(card.uuid)).map(card=>[card.uuid,card]));
+  const bound=new Set((snapshot?.gpu_choices??[]).map(item=>item.uuid));
+  const options=[['cpu','CPU']];
+  if(stable)options.push(['auto',t('GPU · 自动分配','GPU · automatic allocation')]);
+  let unbound=false,ambiguousIndex=false;
+  const indexes=new Map();
+  if(indexed)for(const card of cards.values())indexes.set(card.index,(indexes.get(card.index)??0)+1);
+  for(const [uuid,card] of cards){
+    const hasIndex=Number.isInteger(card.index)&&card.index>=0&&card.index<4096;
+    const name=[hasIndex?'GPU '+card.index:uuid,card.name].filter(Boolean).join(' · ');
+    if(stable){
+      if(bound.has(uuid))options.push([uuid,name]);
+      else{
+        unbound=true;
+        if(ctx.detectedGpuPreferences)options.push([uuid,name+' · '+t('待绑定','Binding required')]);
+      }
+    }else if(indexed&&hasIndex){
+      if(indexes.get(card.index)===1)options.push(['index:'+card.index,name]);
+      else ambiguousIndex=true;
+    }
+  }
+  let current=project?preferredDevice(project):'cpu';
+  if(indexed&&current==='legacy')current='index:'+project.gpu;
+  if(!options.some(([key])=>key===current)){
+    options.unshift([current,preferenceLabel(project)+(current==='legacy'?'':' · '+t('保留原选择','Keep saved preference'))]);
+  }
+  const notes=[];
+  if(!snapshot||!Array.isArray(snapshot.gpus)){
+    notes.push(t('设备清单暂时读不到，重新打开此窗口可重试。','The device list is unavailable. Reopen this window to retry.'));
+  }else if(!cards.size){
+    notes.push(snapshot.errors?.includes('nvidia_smi_unavailable')
+      ?t('无法读取 NVIDIA 驱动的设备清单。','Could not read the device list from the NVIDIA driver.')
+      :t('本次采样未发现 GPU。','No GPU was detected in this sample.'));
+  }
+  if(indexed){
+    if(ambiguousIndex)notes.push(t('多张显卡报告了相同编号，暂时无法按此编号选卡。','Multiple GPUs report the same index. This index cannot be selected.'));
+    notes.push(t('此版服务按显卡编号保存首选，提交任务时仍需确认。升级门户服务后可使用自动分配。',
+      'This server saves a GPU index. Confirm the device when submitting a job. Upgrade the portal service for automatic allocation.'));
+  }else if(!stable){
+    notes.push(t('暂时无法确认服务器支持哪些 GPU 设置。','The server’s supported GPU settings could not be confirmed.'));
+  }else if(capabilities?.slurm===false){
+    notes.push(t('Slurm 尚未接入。可先保存 GPU 首选，运行任务时需要调度服务，指定显卡还需完成绑定。',
+      'Slurm is offline. You can save a GPU preference now. Running a job requires the scheduler and a device binding for a specific GPU.'));
+  }else if(unbound){
+    notes.push(ctx.detectedGpuPreferences
+      ?t('标有“待绑定”的显卡可保存为首选，管理员完成调度绑定后即可用于任务。',
+        'You can save a GPU marked “Binding required”. An administrator must bind it to the scheduler before it can run jobs.')
+      :t('此版服务仅支持指定已绑定的显卡，也可选择自动分配 GPU。',
+        'This version accepts individual GPUs with a scheduler binding. Automatic allocation is also available.'));
+  }
+  const hint=notes.length?'<p id="project-device-help" class="live-hint">'+esc(notes.join(' '))+'</p>':'';
+  const control=field(t('首选计算设备','Preferred device'),select('preferred_device',options,current,hint?'aria-describedby="project-device-help"':''));
+  function changes(value){
+    if(value===current)return {};
+    if(value.startsWith('index:'))return {gpu:Number(value.slice(6))};
+    if(stable)return {preferred_device:value};
+    return {gpu:null};
+  }
+  return {control,hint,changes};
 }
 export function cover(p,feature=false){
   const art=['robot','turbine','chips'].includes(p.kind)?p.kind:'robot';
@@ -49,22 +115,22 @@ export async function projectAction(k,ctx){
   if(k==='project-new'){
     const result=await Promise.allSettled([api('/packages',{query:{scope:'shared'}}),api('/gallery',{query:{scope:'shared'}}),api('/compute'),runtimeCatalog(ctx.signal)]);
     const [pkgs,images]=['packages','images'].map((key,i)=>result[i].status==='fulfilled'?(result[i].value[key]??[]):[]);
-    const snapshot=result[2].status==='fulfilled'?result[2].value:{};
-    const devices=snapshot.capabilities?.project_device_preferences?deviceOptions(snapshot):[['cpu','CPU']];
+    if(ctx.signal.aborted)return;
+    const picker=projectDevicePicker(ctx,result[2].status==='fulfilled'?result[2].value:null);
     const catalog=result[3].status==='fulfilled'?result[3].value:{default:'default',runtimes:[{id:'default'}]};
     const fields=field(t('项目名称','Project name'),input('name','','text','required maxlength="64" autocomplete="off"'))+
-      field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),'general'))+
-      field(t('Python 解释器','Python interpreter'),select('runtime_id',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),catalog.default))+
-      '<div class="live-form-grid">'+field(t('首选计算设备','Preferred device'),select('preferred_device',devices,'cpu'))+
-      field(t('公共环境版本','Shared package version'),select('package_id',[['',t('稍后选择','Choose later')],...pkgs.filter(x=>x.scope==='shared').map(x=>[x.id,x.name+' '+x.version])],''))+'</div>'+
+      '<div class="live-form-grid">'+field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),'general'))+
+      field(t('Python 解释器','Python interpreter'),select('runtime_id',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),catalog.default))+'</div>'+
+      picker.control+picker.hint+
+      field(t('公共环境版本','Shared package version'),select('package_id',[['',t('稍后选择','Choose later')],...pkgs.filter(x=>x.scope==='shared').map(x=>[x.id,x.name+' '+x.version])],''))+
       field(t('项目封面','Project cover'),select('cover',[['',t('项目默认封面','Default project cover')],...images.filter(x=>x.scope==='shared').map(x=>[x.id,x.label]),['__upload',t('上传自己的图片','Upload a custom image')]],''))+
       '<div data-custom hidden>'+field(t('图片文件','Image file'),'<input name="custom" type="file" accept="image/jpeg,image/png,image/webp" disabled required>')+'</div>'+
-      result.filter(r=>r.status==='rejected').map(r=>'<p class="live-hint">'+esc(r.reason.message)+'</p>').join('');
+      result.filter((r,i)=>r.status==='rejected'&&i!==2).map(r=>'<p class="live-hint">'+esc(r.reason.message)+'</p>').join('');
     modal({name:t('创建项目','Create project'),fields,submit:t('创建项目','Create project'),onChange:f=>{
       const custom=val(f,'cover')==='__upload';f.querySelector('[data-custom]').hidden=!custom;f.elements.custom.disabled=!custom;
     },onSave:async f=>{
       const requested=val(f,'cover'),coverId=requested==='__upload'?'':requested,pkg=val(f,'package_id');
-      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),...(val(f,'preferred_device')==='cpu'?{}:{preferred_device:val(f,'preferred_device')}),cover:coverId?{image_id:coverId}:null}});
+      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),...picker.changes(val(f,'preferred_device')),cover:coverId?{image_id:coverId}:null}});
       const errors=[];
       if(requested==='__upload')try{
         const file=f.elements.custom.files[0],item=await api('/gallery/upload',{method:'POST',query:{scope:'project',project_id:p.id,filename:file.name,label:file.name},raw:file});
@@ -77,13 +143,13 @@ export async function projectAction(k,ctx){
     }});return;
   }
   if(k==='project-settings'){
-    const snap=await api('/compute',{signal:ctx.signal}).catch(()=>({})),current=preferredDevice(project);
-    const devices=project.preferred_device!=null||snap.capabilities?.project_device_preferences?deviceOptions(snap):[[current,preferenceLabel(project)]];
-    if(!devices.some(([id])=>id===current))devices.unshift([current,preferenceLabel(project)+(current==='legacy'?'':' · '+t('当前不可调度','Currently unavailable'))]);
+    const snapshot=await api('/compute',{signal:ctx.signal}).catch(()=>null);
+    if(ctx.signal.aborted)return;
+    const picker=projectDevicePicker(ctx,snapshot,project);
     modal({name:t('项目设置','Project settings'),fields:field(t('项目名称','Project name'),input('name',project.name,'text','required maxlength="64"'))+
       field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),project.kind))+
-      field(t('首选计算设备','Preferred device'),select('preferred_device',devices,current)),onSave:async f=>{const device=val(f,'preferred_device');
-        await api(projectPath(project.id),{method:'PATCH',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(device===current?{}:{preferred_device:device})}});await refresh()}});return;
+      picker.control+picker.hint,onSave:async f=>{
+        await api(projectPath(project.id),{method:'PATCH',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...picker.changes(val(f,'preferred_device'))}});await refresh()}});return;
   }
   const dir=route.p.get('dir')??'';
   if(k==='file-new'){navigate('editor',{id:project.id,dir,new:'1'});return}

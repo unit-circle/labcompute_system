@@ -13,7 +13,7 @@ from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Response
 from starlette.requests import Request as WebRequest
 
 from labcompute.compute_api import Job, Limits, router, spawn_spec, start_job, start_jupyter
@@ -22,7 +22,7 @@ from labcompute.compute_metrics import NodeMetrics, cgroup_job, merge_dcgm
 from labcompute.compute_service import Compute, SAMPLE_WINDOW
 from labcompute.compute_ood import dispatch
 from labcompute.core import Core, CoreError
-from labcompute.core_api import COOKIE, NewProject, ProjectEdit, change_project, create_project
+from labcompute.core_api import COOKIE, Login, NewProject, ProjectEdit, change_project, create_project, login, me
 
 
 class SlurmContract:
@@ -157,11 +157,53 @@ class TestCompute(unittest.TestCase):
         inherited=self.compute.create(self.owner,self.id,"job",job)
         self.assertEqual((inherited["gpus"],inherited["requested_gpu_uuid"]),(1,None))
 
-    def test_authenticated_project_and_launch_routes_apply_preference_and_explicit_overrides(self):
+    def signed_in_request(self):
         app=FastAPI()
         app.state.core=self.core;app.state.compute=self.compute
         token=self.core.login("alice","new-"+"y"*14,"loopback")[0]
-        request=WebRequest({"type":"http","app":app,"headers":[(b"cookie",(COOKIE+"="+token).encode())]})
+        return WebRequest({"type":"http","app":app,"path":"/","headers":[(b"cookie",(COOKIE+"="+token).encode())]})
+
+    def test_gpu_preference_capability_survives_inventory_outage(self):
+        request = self.signed_in_request()
+        with patch.object(self.compute, "dashboard", side_effect=AssertionError("unexpected inventory request")):
+            fresh_login = login(request, Login(username="alice", password="new-"+"y"*14), Response())
+            session = me(request)
+            self.assertEqual(fresh_login["user"], session["user"])
+            for result in (fresh_login, session):
+                self.assertTrue(result["capabilities"]["detected_gpu_preferences"])
+                self.assertNotIn("capabilities", result["user"])
+            project = create_project(request, NewProject(name="Automatic GPU", preferred_device="auto"))
+            self.assertEqual(self.core.project("alice", project["id"])["preferred_device"], "auto")
+
+    def test_detected_gpu_preference_survives_without_scheduler_or_binding(self):
+        request = self.signed_in_request()
+        self.slurm.available = False
+        cards = [{"uuid": "GPU-A", "index": 1, "processes": []},
+                 {"uuid": "GPU-B", "index": 0, "processes": []}]
+        with patch.object(self.compute.metrics, "gpus", return_value=(cards, [])):
+            project = create_project(request, NewProject(name="GPU preference", preferred_device="GPU-A"))
+            pid = project["id"]
+            self.assertEqual(self.core.project("alice", pid)["preferred_device"], "GPU-A")
+            change_project(request, pid, ProjectEdit(preferred_device="GPU-B"))
+            self.assertEqual(self.core.project("alice", pid)["preferred_device"], "GPU-B")
+            for available, status in ((False, 503), (True, 422)):
+                self.slurm.available = available
+                for kind, payload in (("job", Job(script="train.py")), ("jupyter", Limits())):
+                    with self.subTest(slurm=available, kind=kind), self.assertRaises(HTTPException) as failure:
+                        self.compute.create(self.owner, pid, kind, payload.launch_values())
+                    self.assertEqual(failure.exception.status_code, status)
+            self.assertFalse(self.hub.running)
+            self.assertFalse(self.slurm.actions)
+            self.assertEqual(self.compute.rows("WHERE project_id=?", (pid,)), [])
+        self.compute.sample = None
+        with patch.object(self.compute.metrics, "gpus", return_value=([], ["nvidia_smi_unavailable"])):
+            with self.assertRaises(CoreError) as failure:
+                change_project(request, pid, ProjectEdit(preferred_device="GPU-A"))
+            self.assertEqual(failure.exception.status_code, 503)
+            self.assertEqual(self.core.project("alice", pid)["preferred_device"], "GPU-B")
+
+    def test_authenticated_project_and_launch_routes_apply_preference_and_explicit_overrides(self):
+        request=self.signed_in_request()
         self.slurm.bindings={"GPU-A":"a100a"}
         reading={"uuid":"GPU-A","index":None,"processes":[]}
         with patch.object(self.compute.metrics,"gpus",return_value=([reading],[])):

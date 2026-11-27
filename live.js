@@ -5,10 +5,16 @@ import {projectsView,projectCards,filesView,cover,kindName,projectAction,parentP
 import {openEditor,renderLiveEditor,editorInput,editorAction,editorPath,dirty,clearDraft} from './live-editor.js';
 import {resourceView,refreshResources,jobsView,jupyterView,computeAction,dashboardMetrics} from './live-compute.js';
 import {packageView,galleryView,assetsAction} from './live-assets.js';
-import {opsView,accountsView,adminAction} from './live-admin.js';
+import {opsView,accountsView,adminAction,refreshNetwork} from './live-admin.js';
 
 const shell=document.querySelector('#shell');
 let user=null,ctx=null,request=null,menu=false,serial=0,poll=null,sessionEnded=false,loginBusy=false,canSetup=false;
+let detectedGpuPreferences=false;
+function acceptSession(result){
+  user=result.user;
+  detectedGpuPreferences=result.capabilities?.detected_gpu_preferences===true;
+  sessionEnded=false;
+}
 const views={
   home:['我的工作区','My workspace','⌂'],projects:['我的项目','My projects','▱'],resources:['计算资源','Compute resources','▦'],
   packages:['软件包','Packages','⬡'],gallery:['图片库','Image library','▧'],accounts:['账号管理','Accounts','◎'],ops:['服务器管理','Server management','⚙']
@@ -60,7 +66,7 @@ function mustChange(){
     '<p role="alert" class="live-problem" hidden></p><div class="formfoot">'+btn('gate-signout',t('退出','Sign out'))+'<button class="btn primary" type="submit">'+t('保存新密码','Save password')+'</button></div></form></section></main>';decorate();
 }
 async function init(){
-  try{const result=await api('/auth/me');user=result.user;sessionEnded=false;await loadRoute()}
+  try{acceptSession(await api('/auth/me'));await loadRoute()}
   catch(e){user=null;canSetup=false;if(e.status===401)try{canSetup=(await api('/setup')).available===true}catch{}login(e.status===401?'':e.message,e.status!==401)}
 }
 async function dashboard(c){
@@ -92,11 +98,17 @@ function isResourcePage(c){return c?.route.view==='resources'||c?.route.view==='
 function planPoll(c){
   clearTimeout(poll);
   const home=c.route.view==='home';
-  const watch=home||c.route.view==='resources'||c.route.view==='project'&&['jobs','jupyter','resources'].includes(c.route.p.get('tab'));
+  const network=c.route.view==='ops'&&Boolean(shell.querySelector('[data-action="ops-network-refresh"]'));
+  const watch=network||home||c.route.view==='resources'||c.route.view==='project'&&['jobs','jupyter','resources'].includes(c.route.p.get('tab'));
   if(!watch)return;
   poll=setTimeout(async ()=>{
     if(ctx!==c)return;
     if(document.hidden||modalActive()){planPoll(c);return}
+    if(network){
+      await refreshNetwork(c);
+      if(ctx===c&&!c.signal.aborted)planPoll(c);
+      return;
+    }
     if(isResourcePage(c)&&shell.querySelector('[data-resource-monitor]')){
       await refreshResources(c);
       if(ctx===c&&!c.signal.aborted)planPoll(c);
@@ -107,7 +119,7 @@ function planPoll(c){
       await dashboardMetrics(c);
       if(ctx===c&&!c.signal.aborted)planPoll(c);
     }else void loadRoute(true);
-  },15000);
+  },network?5000:15000);
 }
 async function loadRoute(quiet=false){
   if(!user)return;
@@ -120,7 +132,7 @@ async function loadRoute(quiet=false){
   const run=++serial;clearTimeout(poll);request?.abort();request=new AbortController();
   const signal=request.signal,route=currentRoute(),restoreDetails=quiet?[...shell.querySelectorAll('details')].map(x=>x.open):null;
   const routeHash=location.hash;
-  const c={user,route,signal,navigate,projects:[],project:null,
+  const c={user,route,signal,navigate,detectedGpuPreferences,projects:[],project:null,
     refresh:()=>{if(!signal.aborted&&location.hash===routeHash)return refresh()}};
   if(!quiet){
     shell.innerHTML=shellFrame(route,'<p role="status" class="live-loading">'+t('正在读取…','Loading…')+'</p>');paint();
@@ -210,7 +222,7 @@ async function dispatch(el){
       field(t('显示名称','Display name'),input('label','','text','maxlength="64"'))+field(t('密码（10–512 个字符）','Password (10–512 characters)'),input('password','','password','required minlength="10" maxlength="512" autocomplete="new-password"')),
       submit:t('创建并登录','Create and sign in'),onSave:async f=>{const username=f.elements.username.value.trim(),password=f.elements.password.value;
         await api('/setup',{method:'POST',body:{username,password,label:f.elements.label.value.trim()||undefined}});canSetup=false;
-        try{user=(await api('/auth/login',{method:'POST',body:{username,password}})).user;sessionEnded=false;await loadRoute()}
+        try{acceptSession(await api('/auth/login',{method:'POST',body:{username,password}}));await loadRoute()}
         catch(e){login(e.message)}
       }});return;
   }
@@ -231,6 +243,7 @@ async function dispatch(el){
         user=null;serial++;login(t('密码已更新，请重新登录。','Password changed. Sign in again.'))}});return;
   }
   if(k==='logout'){await api('/auth/logout',{method:'POST'});user=null;serial++;history.replaceState(null,'',location.pathname+location.search);login();return}
+  if(k==='ops-network-refresh'){await refreshNetwork(ctx);return}
   if(k==='refresh'){if(isResourcePage(ctx)&&shell.querySelector('[data-resource-monitor]'))await refreshResources(ctx);else await refresh();return}
   if(k==='project-cover'||k.startsWith('pkg-')||k.startsWith('gallery-')){await assetsAction(k,id,ctx,el.dataset.privateProject);return}
   if(k.startsWith('project-')||k.startsWith('file-')||k.startsWith('folder-')){await projectAction(k,ctx);return}
@@ -272,7 +285,7 @@ document.addEventListener('submit',async e=>{
   loginBusy=true;button.disabled=true;alert.hidden=true;
   try{
     const result=await api('/auth/login',{method:'POST',body:{username:f.elements.username.value.trim(),password:f.elements.password.value}});
-    user=result.user;sessionEnded=false;f.elements.password.value='';await loadRoute();
+    acceptSession(result);f.elements.password.value='';await loadRoute();
   }catch(err){alert.textContent=err.message;alert.hidden=false;f.elements.password.focus()}
   finally{loginBusy=false;button.disabled=false}
 });

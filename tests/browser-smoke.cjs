@@ -73,7 +73,14 @@ async function configureTestProfile(server){
   const profile={python:version,image,build_image:'fixture.invalid/python@sha256:'+'1'.repeat(64)};
   const next=server.runtimeConfig+'.next';
   await fs.writeFile(next,JSON.stringify({runtimes:{[id]:profile}}),{flag:'wx'});
-  await fs.rename(next,server.runtimeConfig);
+  // A portal request reading the catalog can briefly hold its destination open on Windows.
+  for(let retry=0;;retry++){
+    try{await fs.rename(next,server.runtimeConfig);break}
+    catch(error){
+      if(process.platform!=='win32'||!['EPERM','EBUSY','EACCES'].includes(error.code)||retry>=5)throw error;
+      await delay(40*(2**retry));
+    }
+  }
   return {id,version};
 }
 

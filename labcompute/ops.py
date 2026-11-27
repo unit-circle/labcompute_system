@@ -20,8 +20,10 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
 from .core_api import actor,core
+from .network import NetworkSampler
 
 router=APIRouter()
+network_sampler=NetworkSampler()
 MANAGED_LABEL='org.labcompute.managed'
 PLATFORM_LABEL='org.labcompute.role'
 
@@ -70,22 +72,12 @@ def node_info(root):
         info.length=ctypes.sizeof(info)
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
             memory,available=info.physical,info.available
-    network=[]
-    net=Path('/proc/net/dev')
-    if net.is_file():
-        for line in net.read_text().splitlines()[2:]:
-            name,stats=line.split(':',1)
-            fields=stats.split()
-            network.append({'name':name.strip(),'received_bytes':int(fields[0]),'sent_bytes':int(fields[8])})
-    else:
-        try:
-            network=[{'name':n,'received_bytes':None,'sent_bytes':None} for _,n in socket.if_nameindex()]
-        except OSError:
-            pass
+    network=network_sampler.sample()
     return {'hostname':socket.gethostname(),'platform':platform.platform(),'cpu_count':os.cpu_count(),
             'memory_bytes':memory,'memory_available_bytes':available,
             'load_averages':list(os.getloadavg()) if hasattr(os,'getloadavg') else None,
-            'disk':{'total':disk.total,'used':disk.used,'free':disk.free},'network':network}
+            'disk':{'total':disk.total,'used':disk.used,'free':disk.free},'network':network['network'],
+            'network_sampled_at':network['sampled_at'],'network_sample_interval_seconds':network['sample_interval_seconds']}
 
 
 def units():
@@ -369,6 +361,12 @@ def links(keys):
 def member_links(request:Request):
     actor(request)
     return links(['ondemand'])
+
+
+@router.get('/ops/network')
+def network(request:Request):
+    manager(request)
+    return network_sampler.sample()
 
 
 @router.get('/ops')

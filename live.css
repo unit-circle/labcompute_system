@@ -26,6 +26,10 @@ a.btn.primary:hover{background:var(--primary-hover);color:var(--btn-ink)}
 .live-problem[hidden]{display:none}.source-errors{padding:12px 15px;margin-bottom:14px}.source-errors>summary{cursor:pointer;font-weight:800}
 .source-errors p,.live-hint{margin:6px 0}.live-loading{color:var(--soft)}
 .live-pill{display:inline-flex;align-items:center;max-width:100%;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:14px;background:var(--raised);color:var(--control);padding:3px 9px;font-size:14px;font-weight:800}
+#dialog:has(select[name="preferred_device"]){width:min(570px,calc(100vw - 28px))}
+.live-network{min-width:0}.live-network [data-net-time]{margin:.4rem 0 .9rem;color:var(--muted);font-size:1rem;font-weight:650}
+.net-table{overflow:auto;max-height:26rem}.net-table table{width:100%;border-collapse:collapse}.net-table th,.net-table td{text-align:start;white-space:nowrap;padding:.65rem .85rem;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.net-table thead th{position:sticky;top:0;background:var(--panel,var(--raised));z-index:1}.net-table thead th,.net-table th[scope=row]{font-size:1rem;font-weight:800;color:var(--ink)}.net-table .net-rate{font-weight:800;color:var(--control)}
 .live-pill.good{color:var(--success);background:var(--healthy-bg)}
 .live-avatar,.pkg-mark{width:42px;height:42px;font-family:var(--mono);font-size:17px}
 .row-major .mono,.live-kicker,.gpu-major,.live-facts dd,.mono{font-family:var(--mono)}
