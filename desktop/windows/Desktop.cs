@@ -124,7 +124,7 @@ namespace LabCompute.Desktop {
         readonly Button enter = new Button { Text = "连接工作区", Width = 170, Height = 44, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(196,230,157), ForeColor = Color.Black };
         static WebView2 NewView() { return new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = Color.FromArgb(17,18,17) }; }
         WebView2 view = NewView();
-        readonly MenuStrip menu = new MenuStrip();
+
         Uri server;
         bool connecting;
         bool confirmed;
@@ -134,18 +134,6 @@ namespace LabCompute.Desktop {
             StartPosition = FormStartPosition.CenterScreen; Font = new Font("Microsoft YaHei UI",10);
             AutoScaleMode = AutoScaleMode.Dpi;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            var tools = new ToolStripMenuItem("工作区(&W)");
-            tools.DropDownItems.Add("连接设置", null, (s,e) => ConnectionSettings());
-            tools.DropDownItems.Add("SSH 连接模式…", null, (s,e) => ConfigureSsh());
-            tools.DropDownItems.Add("导入实验室连接文件…",null,async(s,e)=>await ImportInvitation());
-            tools.DropDownItems.Add("切换 SSH 服务器…", null, (s,e) => ConfigureSsh(true));
-            tools.DropDownItems.Add("个人 AI 补全…", null, async (s,e) => await EditAi());
-            tools.DropDownItems.Add("重新加载", null, (s,e) => { if(view.Visible && view.CoreWebView2 != null) view.Reload(); });
-            tools.DropDownItems.Add("退出", null, (s,e) => Close());
-            menu.Items.Add(tools);
-            menu.Items.Add(new ToolStripMenuItem("全屏（F11）", null, (s,e) => Fullscreen()));
-            menu.BackColor = Color.FromArgb(30,32,30); menu.ForeColor = Color.WhiteSmoke;
-            MainMenuStrip = menu;
             var stack = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(26), BackColor = Color.FromArgb(30,33,30) };
             stack.Controls.Add(new Label { Text="LabCompute", AutoSize=true, Font=new Font("Segoe UI",28,FontStyle.Bold), ForeColor=Color.FromArgb(194,228,154) });
             stack.Controls.Add(new Label { Text="连接服务器", AutoSize=true, Margin=new Padding(3,14,3,10), Font=new Font("Microsoft YaHei UI",16,FontStyle.Bold), ForeColor=Color.WhiteSmoke });
@@ -154,12 +142,14 @@ namespace LabCompute.Desktop {
             modes.Click+=(s,e)=>ConfigureSsh();stack.Controls.Add(modes);
             var invite=new Button{Text="导入实验室连接文件…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
             invite.Click+=async(s,e)=>await ImportInvitation(); stack.Controls.Add(invite);
+            var changeServer=new Button{Text="切换 SSH 服务器…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
+            changeServer.Click+=(s,e)=>ConfigureSsh(true);stack.Controls.Add(changeServer);
             stack.Controls.Add(note);
             enter.Margin = new Padding(3,18,3,3); stack.Controls.Add(enter);
             connect.Controls.Add(stack);
             Action center = () => stack.Location = new Point(Math.Max(4,(connect.Width-stack.Width)/2), Math.Max(4,(connect.Height-stack.Height)/2));
             stack.SizeChanged += (s,e) => center(); connect.Resize += (s,e) => center();
-            Controls.Add(view); Controls.Add(connect); Controls.Add(menu);
+            Controls.Add(view); Controls.Add(connect);
             enter.Click += async (s,e) => await OpenServer();
             address.KeyDown += async (s,e) => { if(e.KeyCode==Keys.Enter) { e.SuppressKeyPress=true; await OpenServer(); } };
             Shown += async (s,e) => {
@@ -214,9 +204,9 @@ namespace LabCompute.Desktop {
         FormWindowState oldState;
         void Fullscreen() {
             if(!maximized) {
-                oldState=WindowState; FormBorderStyle=FormBorderStyle.None; WindowState=FormWindowState.Maximized; menu.Visible=false;
+                oldState=WindowState; FormBorderStyle=FormBorderStyle.None; WindowState=FormWindowState.Maximized;
             } else {
-                FormBorderStyle=FormBorderStyle.Sizable; WindowState=oldState; menu.Visible=true;
+                FormBorderStyle=FormBorderStyle.Sizable; WindowState=oldState;
             }
             maximized=!maximized;
         }

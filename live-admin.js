@@ -1,3 +1,4 @@
+import {pages,groupName} from './live-navigation.js';
 import {api,endpoint,t,esc,title,btn,empty,field,input,select,val,humanBytes,localTime,modal,toast,external,roleName} from './live-base.js';
 
 const canManage=(actor,row)=>actor.id!==row.id&&(actor.role==='owner'&&row.role!=='owner'||actor.role==='admin'&&row.role==='member');
@@ -130,7 +131,10 @@ export async function refreshNetwork(ctx){
   try{await task}finally{networkRequests.delete(panel)}
 }
 
-export async function opsView({signal,user}){
+export async function opsView({signal,user,route}){
+  const section=route.view,heading=title(t(...pages[section]),groupName(section),btn('refresh',t('刷新','Refresh')));
+  const perf=(groups)=>'<section class="live-card perf-panel" data-performance="'+groups+'"><p>'+t('正在读取设备…','Reading devices…')+'</p></section>';
+  if(section==='ops')return heading+perf('cpu memory gpu');
   const info=await api('/ops',{signal}),node=info.node??{},cap=info.capabilities??{},links=info.links??{};
   const power=info.power_telemetry??{},powerReasons={
     permission:t('采集服务需要读取 IPMI 传感器的权限','IPMI sensor access requires the read-only collector'),
@@ -139,19 +143,24 @@ export async function opsView({signal,user}){
     stale:t('采样已过期','Sample expired'),error:Number.isFinite(power.watts)?t('已读取功耗，模块采样未完成','Power sampled, module readings unavailable'):t('传感器读取失败','Sensor read failed')
   };
   const services=info.services??[],containers=info.containers??[],templates=info.templates??[];
-  return title(t('服务器管理','Server management'),node.hostname??'',btn('refresh',t('刷新','Refresh'))) +
-    '<section class="live-card perf-panel" data-performance><h2>'+t('服务器性能','Server performance')+'</h2><p>'+t('正在读取设备…','Reading devices…')+'</p></section>'+
-    Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(user.role==='owner'&&cap.invitation?'<a class="btn" href="'+esc(endpoint('/ops/invitation'))+'" download="LabCompute.labconnect">'+t('下载实验室连接文件','Download workspace invitation')+'</a>':'')+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
+  if(section==='audit')return heading+auditPanel(info.audit??[]);
+  const invite=user.role==='owner'&&cap.invitation?'<a class="btn primary" href="'+esc(endpoint('/ops/invitation'))+'" download="LabCompute.labconnect">'+t('下载实验室连接文件','Download workspace invitation')+'</a>':empty(t('此节点尚未签发连接文件。','No invitation issued on this node.'));
+  if(section==='invitation')return heading+'<section class="live-card"><p>'+t('向成员分发文件后，他们可在桌面设置里导入，再使用自己的账号登录。','Members import the file in desktop settings and sign in with their personal accounts.')+'</p>'+invite+'</section>';
+  if(section==='storage')return heading+perf('disk')+storagePanel(node.storage);
+  if(section==='network')return heading+perf('network')+networkPanel(node);
+  if(section==='host')return heading+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
     '<dl class="live-facts">'+nodeFact(t('操作系统','Operating system'),esc(node.platform??'—'))+nodeFact(t('内核','Kernel'),esc(node.kernel??'—'))+nodeFact(t('逻辑处理器','Logical processors'),esc(node.cpu_count??'—'))+nodeFact(t('物理内存','Memory'),humanBytes(node.memory_bytes))+
     nodeFact(t('可用内存','Available memory'),humanBytes(node.memory_available_bytes))+
-    '</dl>'+btn('ops-driver',t('选择维护窗口使用的驱动','Choose driver for maintenance'))+'</section>'+storagePanel(node.storage)+networkPanel(node)+
+    '</dl>'+btn('ops-driver',t('选择维护窗口使用的驱动','Choose driver for maintenance'))+'</section>';
+  if(section==='services')return heading+Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+
     '<div class="live-admin-grid"><section class="live-card"><div class="sectionhead"><h2>'+t('系统服务','System services')+'</h2><span class="live-pill">'+textState(cap.systemd)+'</span></div>'+
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('受管容器','Managed containers')+'</h2><span class="live-pill">'+textState(cap.portainer)+'</span></div>'+(cap.portainer&&templates.length?btn('ops-create',t('从模板创建容器','Create from template'),'',true):'')+
-    (containers.length?containers.map(c=>'<article class="live-entry"><strong>'+esc(c.name??c.id)+'</strong><small>'+esc(c.image)+' · '+esc(c.state)+'</small><div class="actions">'+(cap.portainer===true?btn('ops-gpu-detail',t('查看 GPU 绑定','View GPU bindings'),c.id)+btn('ops-container',String(c.state).toLowerCase()==='running'?t('停止','Stop'):t('启动','Start'),c.id,false,'data-operation="'+(String(c.state).toLowerCase()==='running'?'stop':'start')+'"'):'')+'</div></article>').join(''):empty(t('暂无受管容器。','No managed containers.')))+'</section></div>'+imageInventory(info.images??[])+
+    (containers.length?containers.map(c=>'<article class="live-entry"><strong>'+esc(c.name??c.id)+'</strong><small>'+esc(c.image)+' · '+esc(c.state)+'</small><div class="actions">'+(cap.portainer===true?btn('ops-gpu-detail',t('查看 GPU 绑定','View GPU bindings'),c.id)+btn('ops-container',String(c.state).toLowerCase()==='running'?t('停止','Stop'):t('启动','Start'),c.id,false,'data-operation="'+(String(c.state).toLowerCase()==='running'?'stop':'start')+'"'):'')+'</div></article>').join(''):empty(t('暂无受管容器。','No managed containers.')))+'</section></div>'+imageInventory(info.images??[]);
+  return heading+perf('power')+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('整机电源监测','Chassis power monitoring')+'</h2><span class="live-pill">'+esc(powerReasons[power.status]??(power.status==='ready'?t('已采样','Sampled'):t('未知','Unknown')))+'</span></div>'+
     '<dl class="live-facts">'+nodeFact(t('整机瞬时功耗','Chassis input power'),Number.isFinite(power.watts)?power.watts+' W':'—')+(power.supplies?.length?power.supplies.map(p=>nodeFact(esc(p.name),esc([p.status,p.reading].filter(Boolean).join(' · ')))).join(''):nodeFact(t('电源模块状态','Power supply status'),t('暂无模块读数','No module readings')))+(user.role==='owner'?nodeFact(t('关机和重启','Shutdown and restart'),cap.power?t('已启用','Enabled'):t('服务器未启用电源控制','Host power controls are disabled')):'')+'</dl>'+
-    (user.role==='owner'?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+btn('ops-power',t('关闭服务器','Shut down server'),node.hostname,false,'data-operation="poweroff" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+'</div>':'')+'</section>'+auditPanel(info.audit??[]);
+    (user.role==='owner'?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+btn('ops-power',t('关闭服务器','Shut down server'),node.hostname,false,'data-operation="poweroff" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+'</div>':'')+'</section>';
 }
 export async function adminAction(action,id,el,{refresh}){
   if(action==='account-new'){

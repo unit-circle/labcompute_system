@@ -107,7 +107,7 @@ export async function filesView(p,path,signal){
     (entries.length?'<div class="live-files">'+entries.map(f=>{
       const next=childPath(path,f.name),dir=f.kind==='folder',url=dir?browse(next):hashLink('editor',{id:p.id,path:next});
       return '<div><a href="'+esc(url)+'"><span class="live-file-symbol" aria-hidden="true">'+(dir?'⌑':'‹›')+'</span><strong>'+esc(f.name)+'</strong><small>'+(dir?t('文件夹','Folder'):humanBytes(f.size))+'</small></a>'+
-        (dir||!f.name.toLowerCase().endsWith('.py')?'':btn('job-new',t('运行','Run'),next))+(dir?'':'<a class="file-download" download href="'+esc(endpoint(projectPath(p.id)+'/download',{path:next}))+'" aria-label="'+esc(t('下载 ','Download ')+f.name)+'">↓</a>')+'</div>';
+        (dir||!f.name.toLowerCase().endsWith('.py')?'':btn('file-run',t('运行','Run'),next))+(dir?'':'<a class="file-download" download href="'+esc(endpoint(projectPath(p.id)+'/download',{path:next}))+'" aria-label="'+esc(t('下载 ','Download ')+f.name)+'">↓</a>')+'</div>';
     }).join('')+'</div>':empty(t('这个文件夹是空的。','This folder is empty.')));
 }
 function cudaPicker(versions,current=''){

@@ -184,11 +184,23 @@ function workloadsTable(list,user,usage){
       (w.metrics_reason?'<small>'+esc(metricMessage(w.metrics_reason))+'</small>':'')+'</td><td>'+resourceLines([w],procs,usage)+'</td></tr>';
   }).join('')+'</tbody></table></div>';
 }
+export async function sessionDirectory(c){
+  const owned=c.projects.filter(p=>p.owner===c.user.id);
+  let active;
+  try{
+    const sample=await api('/compute',{signal:c.signal}),usage=buildUsage(sample);
+    active=workloadsTable(usage.workloads.filter(w=>w.owner===c.user.id),c.user,usage);
+  }catch(e){if(c.signal.aborted||e.status===401)throw e;active=errorBox(e.message)}
+  return title(t('任务与 Jupyter','Jobs & Jupyter'),t('我的工作区','My workspace'),btn('refresh',t('刷新','Refresh'))) +'<section class="live-card"><h2>'+t('我的活动任务与会话','My active workloads')+'</h2>'+active+'</section><section class="live-card"><h2>'+t('按项目查看','Browse by project')+'</h2>'+ (owned.length?owned.map(p=>'<div class="setting-row"><strong>'+esc(p.name)+'</strong><div class="actions">'+link(hashLink('project',{id:p.id,tab:'jobs'}),t('训练与日志','Jobs & logs'))+link(hashLink('project',{id:p.id,tab:'jupyter'}),'JupyterLab')+'</div></div>').join(''):empty(t('还没有项目。','No projects yet.')))+'</section>';
+}
 export async function dashboardMetrics(c){
   const panel=document.querySelector('#workspace-devices');if(!panel)return;
   try{
     const s=await api('/compute',{signal:c.signal});
     if(!panel.isConnected||c.signal.aborted)return;
+    const own=(s.workloads??[]).filter(w=>w.owner===c.user.id);
+    document.querySelector('[data-my-jobs]').textContent=own.filter(w=>w.kind!=='jupyter').length;
+    document.querySelector('[data-my-sessions]').textContent=own.filter(w=>w.kind==='jupyter').length;
     const cards=(s.gpus??[]).map(g=>'<a class="live-node-row" href="'+esc(hashLink('resources',{gpu:g.uuid??''}))+'"><span class="gpunum">'+esc(g.index==null?'—':String(g.index).padStart(2,'0'))+'</span><span><strong>'+esc(g.name??'GPU')+'</strong>'+progressBar(g.memory_total_bytes&&g.memory_used_bytes!=null?100*g.memory_used_bytes/g.memory_total_bytes:null)+'</span><b>'+humanBytes(g.memory_used_bytes)+'</b></a>').join('');
     panel.innerHTML='<div class="panel-heading"><h2>'+t('计算节点','Compute node')+'</h2><a href="#resources">'+t('资源详情','Details')+' →</a></div><div class="gpu-sub">'+esc(s.node??'')+' · '+localTime(s.sampled_at)+'</div>'+
       (cards||'<p class="live-hint">'+t('当前没有 GPU 采样。','No GPU readings available.')+'</p>')+
@@ -342,7 +354,7 @@ function toggleGpu(f){if(f.elements.memory_gib){const hide=val(f,'memory_mode')=
 const resourceRequest=f=>{const d=val(f,'device');return {cpus:num(f,'cpus'),...(f.elements.memory_mode?{memory_mode:val(f,'memory_mode'),...(val(f,'memory_mode')==='manual'?{memory_mb:Number(val(f,'memory_gib'))*1024}:{})}:{memory_mb:num(f,'memory_mb')}),gpus:d==='cpu'?0:d==='auto'?num(f,'gpu_count'):1,gpu_uuid:['cpu','auto'].includes(d)?null:d,time_minutes:num(f,'time_minutes')}};
 export async function jobsView(project,signal){
   const [{jobs,errors=[]},integrations]=await Promise.all([safeLoad(projectPath(project.id)+'/jobs',signal),api('/integrations',{signal}).catch(()=>({}))]);
-  return '<div class="sectionhead"><h2>'+t('训练任务','Training jobs')+'</h2><div class="actions">'+(integrations.ondemand?external(integrations.ondemand,'Open OnDemand'):'')+btn('job-new',t('提交任务','Submit job'),'',true)+'</div></div>'+errors.map(errorBox).join('')+
+  return '<div class="sectionhead"><h2>'+t('训练任务','Training jobs')+'</h2><div class="actions">'+(integrations.ondemand?external(integrations.ondemand,'Open OnDemand'):'')+btn('job-new',t('提交到队列','Submit to queue'),'',true)+'</div></div>'+errors.map(errorBox).join('')+
     (jobs?.length?'<div class="live-list">'+jobs.map(j=>{
       const running=!terminalState(j.state);
       return '<article class="live-row"><div class="row-major"><strong>'+esc(j.script??j.id)+'</strong><small>'+esc(j.scheduler_id??j.id)+' · '+localTime(j.created_at)+'</small><small>'+

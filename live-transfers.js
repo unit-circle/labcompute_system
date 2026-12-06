@@ -36,7 +36,7 @@ export function watchTransfers(ctx,panel){
       initial=null;
       if(ctx.signal.aborted||!panel.isConnected)return;
       const visible=jobs.filter(j=>!panel.dataset.project||j.project===panel.dataset.project);
-      panel.hidden=!visible.length;error.hidden=true;
+      panel.querySelector('[data-transfer-empty]').hidden=visible.length>0;error.hidden=true;
       const ids=new Set(visible.map(j=>j.id));
       for(const card of [...list.children])if(!ids.has(card.dataset.job))card.remove();
       for(const job of visible.slice().reverse()){
@@ -51,7 +51,7 @@ export function watchTransfers(ctx,panel){
       const active=visible.some(j=>j.state==='running');
       if(hadActive&&!active&&!modalActive()){await ctx.refresh();return}
       hadActive=active||hadActive;
-      if(!hadActive)return;
+      if(!active){timer=setTimeout(update,15000);return}
     }catch(e){
       if(ctx.signal.aborted||!panel.isConnected)return;
       panel.hidden=false;error.hidden=false;error.textContent=e.message;

@@ -104,6 +104,7 @@ async function exercise(browser,base,server) {
     await field('label','Smoke owner');
     await field('password',ownerPassword);
     await submit();
+    await page.locator('[data-tree-group=lab] summary').click();
     await page.locator('a.navlink[href="#accounts"]').click();
     await page.locator('[data-action=account-new]').click();
     await field('id','smokemember');

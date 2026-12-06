@@ -108,10 +108,11 @@ function renderPreview(shell,d,focus){
   else if(['theme','language','editor-head','editor-tail'].includes(active))shell.querySelector('[data-act="'+active+'"]').focus({preventScroll:true});
 }
 
-export function renderLiveEditor(shell,focus=true){
+export {runActiveFile} from "./live-ide.js";
+export function renderLiveEditor(shell,focus=true,forceIde=false){
   if(!draft)return;
   const d=draft;
-  if(ide.enabled()){
+  if(forceIde||ide.enabled()||ide.contains(d)){
     ide.render(shell,d,{
       modified,readDraft,controls,focus,showConflict,renderPreview,
       update:()=>status(),
@@ -210,7 +211,7 @@ async function saveEditor(d,name,copy=false){
     const nameField=document.querySelector('[name=editorname]');nameField.value=d.name;
     nameField.dispatchEvent(new Event('input'));history.replaceState(null,'',d.url);
     document.title=name+' · LabCompute';problem('');toast(t('已保存到项目目录','Saved to project'));
-    if(ide.enabled()){ide.saved(d);return}
+    if(ide.contains(d)){ide.saved(d);return}
     const download=document.querySelector('a.editor-sideaction[download]');
     if(download)download.href=endpoint(projectPath(d.project.id)+'/download',{path:d.path});
     else{

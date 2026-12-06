@@ -19,6 +19,28 @@ namespace LabCompute.Desktop {
             new Vendor("glm","智谱 GLM","https://open.bigmodel.cn/api/paas/v4/chat/completions","glm-4.7"),
             new Vendor("zai","Z.AI GLM","https://api.z.ai/api/paas/v4/chat/completions","glm-4.7")
         };
+        public bool Chat {get; private set;}
+        public string DefaultEndpoint(bool chat){
+            return Id=="openai" && chat ? "https://api.openai.com/v1/chat/completions" : Find(Id).Endpoint;
+        }
+        public static bool ValidEndpoint(string value,out Uri uri){
+            return Uri.TryCreate(value,UriKind.Absolute,out uri) && !String.IsNullOrEmpty(uri.Host)
+                && (uri.Scheme=="https" || (uri.Scheme=="http" && uri.IsLoopback))
+                && uri.UserInfo.Length==0 && uri.Fragment.Length==0;
+        }
+        public Vendor At(string endpoint,bool chat){
+            Uri uri;
+            if(!ValidEndpoint(endpoint,out uri))throw new ArgumentException("请输入完整的 HTTPS 请求地址。本机服务也支持 HTTP。");
+            return new Vendor(Id,Label,uri.AbsoluteUri,DefaultModel){Chat=Id=="openai" && chat};
+        }
+        public string KeySlot(){
+            var origin=new Uri(Endpoint).GetLeftPart(UriPartial.Authority);
+            var official=new Uri(Find(Id).Endpoint).GetLeftPart(UriPartial.Authority);
+            if(origin==official)return Id;
+            using(var sha=SHA256.Create()){
+                return Id+"-"+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(origin)),0,16).Replace("-","");
+            }
+        }
         public override string ToString(){return Label;}
         public static Vendor Find(string id){return Array.Find(All,x=>x.Id==id);}
     }
@@ -26,7 +48,14 @@ namespace LabCompute.Desktop {
         public bool Enabled {get;set;}
         public string Provider {get;set;}
         public Dictionary<string,string> Models {get;set;}
-        public AiPreferences(){ Provider="deepseek";Models=new Dictionary<string,string>();}
+        public Dictionary<string,string> Endpoints {get;set;}
+        public bool OpenAiChat {get;set;}
+        public Vendor Target(Vendor v){
+            string endpoint;
+            if(Endpoints==null || !Endpoints.TryGetValue(v.Id,out endpoint))endpoint=v.DefaultEndpoint(OpenAiChat);
+            return v.At(endpoint,OpenAiChat);
+        }
+        public AiPreferences(){Endpoints=new Dictionary<string,string>(); Provider="deepseek";Models=new Dictionary<string,string>();}
     }
     internal sealed class PersonalAi {
         readonly string directory;
@@ -42,15 +71,16 @@ namespace LabCompute.Desktop {
             if(!File.Exists(file))return new AiPreferences();
             var p=json.Deserialize<AiPreferences>(File.ReadAllText(file));
             if(p==null || Vendor.Find(p.Provider)==null || p.Models==null)throw new InvalidDataException("AI 设置无效。");
+            if(p.Endpoints==null)p.Endpoints=new Dictionary<string,string>();
             return p;
         }
         public string Key(Vendor v) {
-            string file=Path.Combine(directory,v.Id+".bin");
+            string file=Path.Combine(directory,v.KeySlot()+".bin");
             if(!File.Exists(file))return "";
-            byte[] blob=ProtectedData.Unprotect(File.ReadAllBytes(file),Encoding.UTF8.GetBytes(directory+v.Id),DataProtectionScope.CurrentUser);
+            byte[] blob=ProtectedData.Unprotect(File.ReadAllBytes(file),Encoding.UTF8.GetBytes(directory+v.KeySlot()),DataProtectionScope.CurrentUser);
             try{return Encoding.UTF8.GetString(blob);}finally{Array.Clear(blob,0,blob.Length);}
         }
-        public bool HasKey(Vendor v){return File.Exists(Path.Combine(directory,v.Id+".bin"));}
+        public bool HasKey(Vendor v){return File.Exists(Path.Combine(directory,v.KeySlot()+".bin"));}
         public bool NeedsIntroduction {
             get { return !File.Exists(Path.Combine(directory,"preferences.json")) &&
                          !File.Exists(Path.Combine(directory,"intro-dismissed")); }
@@ -60,17 +90,17 @@ namespace LabCompute.Desktop {
             File.WriteAllText(Path.Combine(directory,"intro-dismissed"),"");
         }
         static void Atomic(string path,byte[] bytes){
-            string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";
+            string temp=Path.Combine(Path.GetDirectoryName(path),Guid.NewGuid().ToString("N")+".tmp");
             try { File.WriteAllBytes(temp,bytes);if(File.Exists(path)) File.Replace(temp,path,null);else File.Move(temp,path); }
             finally {if(File.Exists(temp))File.Delete(temp);}
         }
         public void Save(AiPreferences p,Vendor v,string replacement,bool erase) {
             Directory.CreateDirectory(directory);
-            string target=Path.Combine(directory,v.Id+".bin");
+            string target=Path.Combine(directory,v.KeySlot()+".bin");
             if(erase){if(File.Exists(target))File.Delete(target);}
             else if(!String.IsNullOrEmpty(replacement)){
                 byte[] bytes=Encoding.UTF8.GetBytes(replacement);
-                try {Atomic(target,ProtectedData.Protect(bytes,Encoding.UTF8.GetBytes(directory+v.Id),DataProtectionScope.CurrentUser));}
+                try {Atomic(target,ProtectedData.Protect(bytes,Encoding.UTF8.GetBytes(directory+v.KeySlot()),DataProtectionScope.CurrentUser));}
                 finally{Array.Clear(bytes,0,bytes.Length);}
             }
             Atomic(Path.Combine(directory,"preferences.json"),Encoding.UTF8.GetBytes(json.Serialize(p)));
@@ -109,6 +139,7 @@ namespace LabCompute.Desktop {
         internal static object Body(Vendor v,string model,string language,string prefix,string suffix) {
             if(v.Id=="deepseek")return new {model=model,prompt=prefix,suffix=suffix,max_tokens=128,stream=false};
             string context=new JavaScriptSerializer().Serialize(new {language=language,before_cursor=prefix,after_cursor=suffix});
+            if(v.Chat)return new {model=model,messages=new[]{new {role="system",content=Instruction},new {role="user",content=context}},max_completion_tokens=256,stream=false};
             if(v.Id=="openai")return new {model=model,instructions=Instruction,input=context,max_output_tokens=256,store=false};
             if(v.Id=="anthropic")return new {model=model,system=Instruction,messages=new[]{new {role="user",content=context}},max_tokens=160};
             return new {model=model,messages=new[]{new {role="system",content=Instruction},new{role="user",content=context}},max_tokens=256,thinking=new{type="disabled"},stream=false};
@@ -120,7 +151,7 @@ namespace LabCompute.Desktop {
         static IEnumerable List(object obj){return obj as object[]??new object[0];}
         internal static string Extract(Vendor v,object response){
             var text=new StringBuilder();
-            if(v.Id=="openai"){foreach(var message in List(Field(response,"output")))foreach(var item in List(Field(message,"content")))if((string)Field(item,"type")=="output_text")text.Append(Field(item,"text"));}
+            if(v.Id=="openai"&&!v.Chat){foreach(var message in List(Field(response,"output")))foreach(var item in List(Field(message,"content")))if((string)Field(item,"type")=="output_text")text.Append(Field(item,"text"));}
             else if(v.Id=="anthropic"){foreach(var item in List(Field(response,"content")))if((string)Field(item,"type")=="text")text.Append(Field(item,"text"));}
             else {foreach(var item in List(Field(response,"choices"))){text.Append(v.Id=="deepseek"?Field(item,"text"):Field(Field(item,"message"),"content"));break;}}
             string suggestion=text.ToString().Replace("\r\n","\n");

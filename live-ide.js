@@ -214,6 +214,18 @@ export function discardDeleted(file){
   s.tree.delete(file.dir);s.hooks.activate(s.files[Math.min(index,s.files.length-1)]);
   return true;
 }
+export async function runActiveFile(){
+  const s=workspace,d=s?.active;
+  if(!d||d.busy||d.preview||s.running||!d.name.toLowerCase().endsWith('.py'))return;
+  if(s.hooks.modified(d)||!d.path)await s.hooks.save();
+  if(workspace!==s||s.active!==d||!d.path||s.hooks.modified(d)||d.conflict)return;
+  if(!s.project.runtime_user){await runFile(s,d);return}
+  try{
+    const session=await api(projectPath(s.project.id)+'/jupyter');
+    if(session.transport==='ssh'&&session.available)await runFile(s,d);
+    else await computeAction('job-new',d.path,{project:s.project,route:{p:new URLSearchParams({tab:'jobs'})},refresh:()=>showOutput(s)});
+  }catch(err){toast(err.message)}
+}
 function events(s,page,d){
   page.addEventListener('click',async e=>{
     const b=e.target.closest('button');if(!b)return;
@@ -239,16 +251,7 @@ function events(s,page,d){
     }
     if(action==='logs'){if(s.output){s.output=false;by(page,'output').hidden=true;b.setAttribute('aria-expanded','false')}else void showOutput(s)}
     if(action==='refresh-log'){if(s.runView)paintRun(s);else void showOutput(s)}
-    if(action==='run'&&!d.busy){
-      if(s.hooks.modified(d)||!d.path)await s.hooks.save();
-      if(workspace!==s||s.active!==d||!d.path||s.hooks.modified(d)||d.conflict)return;
-      if(!s.project.runtime_user){await runFile(s,d);return}
-      try{
-        const session=await api(projectPath(s.project.id)+'/jupyter');
-        if(session.transport==='ssh'&&session.available)await runFile(s,d);
-        else await computeAction('job-new',d.path,{project:s.project,route:{p:new URLSearchParams({tab:'jobs'})},refresh:()=>showOutput(s)});
-      }catch(err){toast(err.message)}
-    }
+    if(action==='run')await runActiveFile();
   });
   const picker=by(page,'job');picker.addEventListener('change',()=>{s.selectedJob=picker.value;void loadLog(s,page,picker.value,picker)});
   const split=by(page,'splitter');

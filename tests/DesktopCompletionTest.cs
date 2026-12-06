@@ -25,7 +25,9 @@ class DesktopCompletionTest {
                 Require(msg.Headers.GetValues("x-api-key").Single()==key,"Anthropic key");
                 Require(msg.Headers.Contains("anthropic-version"),"Anthropic API version");
             }else Require(msg.Headers.Authorization.Parameter==key&&msg.Headers.Authorization.Scheme=="Bearer","Bearer");
-            string result=vendor.Id=="openai"?"{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"answer\"}]}]}":
+            if(vendor.Chat)Require(body.Contains("messages")&&!body.Contains("max_output_tokens")&&!body.Contains("thinking"),"Chat payload");
+            if(vendor.Id=="openai"&&!vendor.Chat)Require(body.Contains("input")&&body.Contains("max_output_tokens"),"Responses payload");
+            string result=vendor.Id=="openai"&&!vendor.Chat?"{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"answer\"}]}]}":
                 vendor.Id=="anthropic"?"{\"content\":[{\"type\":\"text\",\"text\":\"answer\"}]}":
                 vendor.Id=="deepseek"?"{\"choices\":[{\"text\":\"answer\"}]}":"{\"choices\":[{\"message\":{\"content\":\"answer\"}}]}";
             return new HttpResponseMessage(status){Content=new StringContent(result)};
@@ -46,7 +48,19 @@ class DesktopCompletionTest {
             Require(a.Key(v)==synthetic&&!b.Read().Enabled&&b.Key(v)==""&&other.Key(v)=="","Account or origin isolation");
             foreach(string file in Directory.GetFiles(tmp,"*",SearchOption.AllDirectories))
                 Require(!Encoding.UTF8.GetString(File.ReadAllBytes(file)).Contains(synthetic),"Cleartext credential");
-            foreach(var vendor in Vendor.All){
+            var openai=Vendor.Find("openai");
+            var gateway=openai.At("https://gateway.invalid/custom/chat/completions",true);
+            a.Save(prefs,openai,synthetic,false);
+            string customKey=Guid.NewGuid().ToString("N");
+            Require(!a.HasKey(gateway)&&a.Key(gateway)=="","Original key reused at new host");
+            prefs.Endpoints["openai"]=gateway.Endpoint;prefs.OpenAiChat=true;
+            a.Save(prefs,gateway,customKey,false);
+            var reopened=a.Read().Target(openai);
+            Require(reopened.Endpoint==gateway.Endpoint&&reopened.Chat&&a.Key(reopened)==customKey,"Custom settings did not persist");
+            Require(a.Key(openai)==synthetic&&!b.HasKey(gateway),"Origin scope");
+            Require(!a.HasKey(openai.At("https://gateway.invalid:8443/completions",true)),"Port scope");
+            a.Save(prefs,gateway,"",true);Require(!a.HasKey(gateway)&&a.HasKey(openai),"Origin-only deletion");
+            foreach(var vendor in Vendor.All.Concat(new[]{gateway,openai.At("https://gateway.invalid/tenant/responses",false)})){
                 using(var handler=new Fixture{vendor=vendor,key=synthetic})using(var client=new HttpClient(handler)){
                     string received=Completion.Send(client,vendor,"test-model",synthetic,"python","return "," + 1",CancellationToken.None).GetAwaiter().GetResult();
                     Require(received=="answer","Wrong suggestion: "+vendor.Id);

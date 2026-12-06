@@ -14,7 +14,8 @@ async function exercise(browser,base){
     await form.locator('[name=label]').fill('Network owner');
     await form.locator('[name=password]').fill(newPassword());
     await form.locator('[type=submit]').click();
-    await page.locator('a.navlink[href="#ops"]').click();
+    await page.locator('[data-tree-group=server] summary').click();
+    await page.locator('a.navlink[href="#network"]').click();
     const panel=page.locator('[data-network-panel]');
     const refresh=panel.locator('[data-action=ops-network-refresh]');
     await refresh.waitFor();

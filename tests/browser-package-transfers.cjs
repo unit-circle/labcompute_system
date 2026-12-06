@@ -36,7 +36,7 @@ withPortalBrowser(async(browser,base)=>{
       await page.goto(base+'/#ops');
       await page.waitForURL('**/#home');continue;
     }
-    await page.goto(base+'/#ops');
+    await page.goto(base+'/#power');
     await page.locator('[data-performance]').waitFor();
     assert.equal(await page.locator('[data-action=ops-power]').count(),ctx===owner?2:0);
     await page.goto(base+'/#accounts');await page.locator('[data-action=account-new]').waitFor();
@@ -52,7 +52,7 @@ withPortalBrowser(async(browser,base)=>{
   const id=(await response.json()).id;
   await page.goto(base+'/#projects');
   await page.locator('a.navlink[href="#projects"][aria-current]').waitFor();
-  await page.goto(base+'/#packages');
+  await page.goto(base+'/#downloads');
   const card=page.locator('[data-job="'+id+'"]');await card.waitFor();
   assert.equal(await card.locator('code').textContent(),command);
   await page.waitForFunction(id=>document.querySelector('[data-job="'+id+'"]')?.dataset.state==='done',id,{timeout:90000});

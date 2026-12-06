@@ -69,6 +69,20 @@ namespace LabCompute.Desktop {
                     ReleaseLink();if(ssh!=null)ssh.CloseNotebooks();
                     foreach(Form tool in OwnedForms)tool.Close();return;
                 }
+                if(type=="workspace-settings"){
+                    switch(Completion.Field(msg,"action") as string){
+                        case "connection": ConnectionSettings(); break;
+                        case "mode": ConfigureSsh(); break;
+                        case "switch": ConfigureSsh(true); break;
+                        case "import": await ImportInvitation(); break;
+                        case "ai": await EditAi(); break;
+                        case "fullscreen": Fullscreen(); break;
+                        case "exit":
+                            if(MessageBox.Show(this,"退出 LabCompute 工作台？","LabCompute",MessageBoxButtons.OKCancel)==DialogResult.OK)Close();
+                            break;
+                    }
+                    return;
+                }
                 if(type=="ai-settings"){await EditAi();return;}
                 if(type=="ai-onboarding"){
                     var claimed=Completion.Field(msg,"account") as string;
@@ -98,7 +112,7 @@ namespace LabCompute.Desktop {
                 if(prefix==null || suffix==null || prefix.Length>3000 || suffix.Length>1000 || lang==null || lang.Length>60)return;
                 int delay=(int)(550-(DateTime.UtcNow-lastCompletion).TotalMilliseconds);
                 if(delay>0&&delay<=550)await System.Threading.Tasks.Task.Delay(delay,job.Token);
-                var vendor=Vendor.Find(settings.Provider);var key=config.Key(vendor);string model;
+                var vendor=settings.Target(Vendor.Find(settings.Provider));var key=config.Key(vendor);string model;
                 if(String.IsNullOrEmpty(key)||!settings.Models.TryGetValue(vendor.Id,out model)){reply(new{type="ai-result",id=id,text="",error="请先设置个人 API Key 和模型。"});return;}
                 lastCompletion=DateTime.UtcNow;
                 string text=await Completion.Get(vendor,model,key,lang,prefix,suffix,job.Token);

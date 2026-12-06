@@ -23,6 +23,8 @@ async function exercise(browser,base) {
       assert.equal(view.runtime_id,id);
       assert.equal(view.base_status,'ready');
       const rows=page.locator('#installed-list [data-search]');
+      const details=page.locator('details:has(#installed-list)');
+      if(!await details.evaluate(el=>el.open))await details.locator('summary').click();
       await rows.first().waitFor();
       assert.equal(await rows.count(),view.packages.length);
       const pkg=view.packages.find(p=>p.name.toLowerCase()==='torch')||view.packages[0];
@@ -33,13 +35,14 @@ async function exercise(browser,base) {
       await page.locator('[data-none=installed]').waitFor();
       await filter.fill('');
       if(pkg.name.toLowerCase()==='torch'){
-        assert.equal(await rows.locator('img[src="/package-icons/pytorch.webp"]').evaluate(img=>img.complete&&img.naturalWidth>0),true);
+        assert.equal(await page.locator('#installed-list [data-name="torch"] img[src="/package-icons/pytorch.webp"]').evaluate(img=>img.complete&&img.naturalWidth>0),true);
       }
       return view;
     }
     const current=await checkInventory('default');
     await page.locator('[data-action=pkg-runtime]').click();
     const dialog=page.locator('dialog[open]'), options=dialog.locator('[name=runtime_id]');
+    await options.waitFor();
     assert.deepEqual(await options.locator('option').evaluateAll(nodes=>nodes.map(el=>el.value)),catalog.runtimes.map(r=>r.id));
     const local=catalog.runtimes.filter(r=>r.id.startsWith('local-')).sort((a,b)=>b.python.localeCompare(a.python,undefined,{numeric:true}))[0];
     if(local){

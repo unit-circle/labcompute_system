@@ -88,6 +88,16 @@ withPortalBrowser(async(browser,base)=>{
       assert.deepEqual(request.shape,['account','id','language','prefix','suffix','type']);
       assert.ok(request.prefixLength<=3000&&request.suffixLength<=1000);
     }
+    await page.locator('[data-act=editorsave]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-editor-status]')?.textContent==='已保存');
+    await page.goto(base+'/?ide=1#project?id='+p.id+'&tab=files');
+    submitted=null;
+    await page.locator('[data-action=file-run][data-id="helper.py"]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-ide=logtext]')?.textContent.includes('退出码 0'));
+    assert.equal(submitted,'helper.py');
+    submitted=null;await page.reload();
+    await page.locator('[data-ide=run]').waitFor();
+    assert.equal(submitted,null);
     assert.deepEqual(errors,[]);
     console.log('PASS Monaco desktop, tabs retaining drafts, completion, F12, saved CRLF, layout, run/logs and scoped opt-in inline suggestions.');
   }finally{await ctx.close()}
