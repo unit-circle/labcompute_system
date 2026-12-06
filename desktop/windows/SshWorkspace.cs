@@ -26,6 +26,8 @@ namespace LabCompute.Desktop {
         }
 
         readonly Profile profile;
+        readonly Invitation invite;
+        public bool Imported {get{return invite!=null;}}
         readonly ISynchronizeInvoke ui;
         Process tunnel;
         readonly Dictionary<string,SshWorkspace> notebooks=new Dictionary<string,SshWorkspace>();
@@ -36,6 +38,7 @@ namespace LabCompute.Desktop {
                                  configFile=source.configFile,identityFile=source.identityFile,label=source.label};
         }
         public async Task<int> NotebookPort(string socket) {
+            if(invite!=null){if(!IsReady())throw new IOException("SSH 已断开。");return invite.Listen(socket);}
             if(!IsReady() || !Regex.IsMatch(socket??"", @"\A/run/(?:user/[0-9]{1,10}|labcompute-ide)/lc-ide-[0-9a-f]{32}\.sock\z"))
                 throw new IOException("无效的项目会话地址。");
             SshWorkspace child;
@@ -53,6 +56,11 @@ namespace LabCompute.Desktop {
 
         public SshWorkspace(string path, ISynchronizeInvoke ui) {
             this.ui=ui;
+            if(String.Equals(Path.GetExtension(path),".labconnect",StringComparison.OrdinalIgnoreCase)){
+                invite=new Invitation(path);
+                invite.Disconnected+=()=>{if(!disposed&&Disconnected!=null)ui.BeginInvoke(Disconnected,new object[0]);};
+                return;
+            }
             profile=new JavaScriptSerializer().Deserialize<Profile>(File.ReadAllText(path));
             Validate(profile);
         }
@@ -74,11 +82,12 @@ namespace LabCompute.Desktop {
             return !String.IsNullOrWhiteSpace(path) && Regex.IsMatch(path,@"\A[A-Za-z]:[\\/]") &&
                 path.IndexOfAny(new[]{'"','\r','\n'})<0 && File.Exists(path);
         }
-        public string Name { get { return profile.label; } }
-        public string Destination { get { return profile.user+"@"+profile.host+":"+profile.port; } }
-        public Uri Endpoint { get { return new Uri("http://127.0.0.1:"+profile.localPort+"/"); } }
+        public string Name { get { return Imported?"LabCompute 工作区":profile.label; } }
+        public string Destination { get { return Imported?"邀请连接":profile.user+"@"+profile.host+":"+profile.port; } }
+        public Uri Endpoint { get { return new Uri("http://127.0.0.1:"+(Imported?invite.Port:profile.localPort)+"/"); } }
         public string ProfileId {
             get {
+                if(Imported)return invite.Id;
                 string id=profile.user+"@"+profile.host.ToLowerInvariant()+":"+profile.port+"/"+profile.remotePort;
                 using(var hash=SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(id))).Replace("-","");
             }
@@ -107,10 +116,12 @@ namespace LabCompute.Desktop {
             throw new IOException("本机端口状态正在变化，请重试。");
         }
         public bool IsReady() {
+            if(Imported)return invite.Ready;
             return tunnel!=null && !tunnel.HasExited && ListenerOwner()==tunnel.Id;
         }
         public async Task Connect() {
             if(disposed) throw new ObjectDisposedException("SSH");
+            if(Imported){await invite.Connect();return;}
             if(IsReady()) return;
             Stop();
             if(ListenerOwner()!=0)
@@ -144,10 +155,12 @@ namespace LabCompute.Desktop {
             }
         }
         public void CloseNotebooks(){
+            if(Imported)invite.CloseNotebooks();
             foreach(var notebook in notebooks.Values)notebook.Dispose();
             notebooks.Clear();
         }
         public void Stop() {
+            if(Imported){invite.Stop();return;}
             CloseNotebooks();
             var child=tunnel;
             tunnel=null;

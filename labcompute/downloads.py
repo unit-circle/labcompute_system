@@ -37,7 +37,7 @@ class VerifiedHTTPS(http.client.HTTPSConnection):
             raise
 
 
-def fetch_archive(url: str, output: Path, limit: int):
+def fetch_archive(url: str, output: Path, limit: int, *, accept='*/*'):
     deadline=time.monotonic()+1800
     def timeout():
         remaining=deadline-time.monotonic()
@@ -73,7 +73,7 @@ def fetch_archive(url: str, output: Path, limit: int):
                 raise HTTPException(502,'No verified address of the archive host is reachable.')
             try:
                 target = (parts.path or '/') + ('?' + parts.query if parts.query else '')
-                conn.request('GET', target, headers={'User-Agent': 'LabCompute/1', 'Accept-Encoding': 'identity'})
+                conn.request('GET', target, headers={'User-Agent': 'LabCompute/1', 'Accept-Encoding': 'identity', 'Accept': accept})
                 res = conn.getresponse()
                 if res.status in (301, 302, 303, 307, 308) and res.getheader('Location'):
                     url = urljoin(url, res.getheader('Location'))

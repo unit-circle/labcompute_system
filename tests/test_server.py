@@ -60,7 +60,7 @@ class Client:
             return json.loads(raw) if raw and 'json' in reply.headers.get('Content-Type','') else raw
 
 
-class TestPortal(unittest.TestCase):
+class PortalCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.temp=tempfile.TemporaryDirectory()
@@ -91,10 +91,6 @@ class TestPortal(unittest.TestCase):
         cls.project=cls.member.call('POST','/api/projects',{'name':'My research'},201)['id']
         cls.other=cls.stranger.call('POST','/api/projects',{'name':'My research'},201)['id']
 
-    def test_shared_install_command_permissions(self):
-        self.member.call('POST','/api/packages/command',{'command':'pip install lab-example'},403)
-        self.admin.call('POST','/api/packages/command',{'command':'pip install --target=/tmp/elsewhere x'},422)
-
     @classmethod
     def tearDownClass(cls):
         cls.host.should_exit=True
@@ -102,6 +98,40 @@ class TestPortal(unittest.TestCase):
         cls.sock.close()
         cls.temp.cleanup()
 
+
+class TestSharedArchiveCommands(PortalCase):
+    def test_shared_install_command_permissions(self):
+        self.member.call('POST','/api/packages/command',{'command':'pip install lab-example'},403)
+        self.admin.call('POST','/api/packages/command',{'command':'pip install --target=/tmp/elsewhere x'},422)
+
+    def test_shared_multi_package_install_and_delete(self):
+        from labcompute.shared_command import Wheel, Version, requirements
+        self.assertEqual(requirements('pip3 install torch torchvision'), [('torch',None),('torchvision',None)])
+        wheels = {}
+        plan = []
+        for name in ('lc_first','lc_second'):
+            filename, raw = make_wheel(name)
+            url = 'https://files.pythonhosted.org/' + filename
+            wheels[url] = (filename,raw)
+            plan.append(Wheel(name,Version('1.0'),filename,url,hashlib.sha256(raw).hexdigest(),''))
+        def transfer(url,path,limit):
+            filename, raw = wheels[url]
+            path.write_bytes(raw)
+            return filename
+        command={'command':'pip3 install lc_first lc_second'}
+        with patch('labcompute.shared_command.plan',return_value=plan),patch('labcompute.assets_api.fetch_archive',side_effect=transfer) as fetch:
+            imported=self.admin.call('POST','/api/packages/command',command,201)['packages']
+            again=self.admin.call('POST','/api/packages/command',command,201)['packages']
+            self.assertEqual(imported,again)
+            self.assertEqual(fetch.call_count,2)
+        for row in imported:
+            path='/api/packages/'+row['id']
+            self.member.call('DELETE',path,expect=403)
+            self.admin.call('DELETE',path)
+            self.admin.call('GET',path+'/download',expect=404)
+
+
+class TestPortal(PortalCase):
     def test_accounts_and_files(self):
         api='/api/projects/'+self.project
         self.member.call('POST',api+'/folders',{'path':'src'},201)

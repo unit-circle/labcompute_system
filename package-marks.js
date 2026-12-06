@@ -1,5 +1,5 @@
 const brands = new Map([
-  ['python','python.png'], ['torch','pytorch.webp'], ['pytorch','pytorch.webp'],
+  ['python','python.png'], ['torch','pytorch.webp'], ['pytorch','pytorch.webp'], ['torchvision','pytorch.webp'], ['torchaudio','pytorch.webp'],
   ['numpy','numpy.svg'], ['scipy','scipy.svg'], ['pandas','pandas.svg'],
   ['matplotlib','matplotlib.ico'], ['opencv','opencv.png'], ['opencv-python','opencv.png'],
   ['opencv-contrib-python','opencv.png'], ['opencv-python-headless','opencv.png'],

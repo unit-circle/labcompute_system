@@ -73,7 +73,7 @@ class Compute:
             """)
             con.execute("BEGIN IMMEDIATE")
             columns={r[1] for r in con.execute("PRAGMA table_info(workloads)")}
-            for name, definition in (("requested_gpu_uuid","TEXT"),("runtime_id","TEXT NOT NULL DEFAULT 'default'"),
+            for name, definition in (("cuda_toolkit","TEXT NOT NULL DEFAULT ''"),("requested_gpu_uuid","TEXT"),("runtime_id","TEXT NOT NULL DEFAULT 'default'"),
                                      ("runtime_fingerprint","TEXT NOT NULL DEFAULT ''")):
                 if name not in columns:
                     con.execute(f"ALTER TABLE workloads ADD COLUMN {name} {definition}")
@@ -162,7 +162,7 @@ class Compute:
         return {"id":row["id"], "kind":row["kind"], "directory":row["directory"], "project_id":row["project_id"],
                 "runtime_user":row["runtime_user"], "owner":row["owner"], "cpus":row["cpus"], "gpus":row["gpus"],
                 "memory_mb":row["memory_mb"], "time_minutes":row["time_minutes"], "script":row["script"],
-                "args":json.loads(row["args"]), "env_paths":json.loads(row["env"]), "gpu_uuid":row.get("requested_gpu_uuid"),**binding}
+                "args":json.loads(row["args"]), "env_paths":json.loads(row["env"]), "gpu_uuid":row.get("requested_gpu_uuid"),"cuda_toolkit":row.get("cuda_toolkit",""),**binding}
 
     @staticmethod
     def device_request(values,project,replay=None):
@@ -221,6 +221,8 @@ class Compute:
             active=sum(r["state"] not in TERMINAL for r in self.rows("WHERE owner=?",(owner,)))
             if active>=limits:
                 deny(429,"Active workload limit reached")
+            from .gpu_software import checked_toolkit
+            checked_toolkit(project.get("cuda_toolkit"))
             binding=self.runtime_binding(project)
             if kind=="jupyter":
                 self.slurm.call(uid,"preflight",binding)
@@ -243,7 +245,7 @@ class Compute:
             record={"id":id,"kind":kind,"owner":owner,"project_id":project_id,"project_name":project["name"],
                     "runtime_user":uid,"state":"SUBMITTING","directory":str(directory),"env":json.dumps(options),
                     "args":json.dumps(values.get("args",[])),"script":script, "request_key":key, "requested_gpu_uuid":values.get("gpu_uuid"),
-                    "created_at":now,"updated_at":now,**binding,**{k:values[k] for k in settings_spec()}}
+                    "created_at":now,"updated_at":now,"cuda_toolkit":project.get("cuda_toolkit",""),**binding,**{k:values[k] for k in settings_spec()}}
             with self.db() as con:
                 columns=','.join(record)
                 con.execute("INSERT INTO workloads("+columns+") VALUES("+','.join('?' for _ in record)+")",tuple(record.values()))

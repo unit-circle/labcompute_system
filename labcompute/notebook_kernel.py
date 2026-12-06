@@ -70,7 +70,7 @@ def project_environment(config):
         registry.serve_forever()
         os._exit(0)
     registry.server_close()
-    os.environ.update(VIRTUAL_ENV=str(env), PATH=str(env / 'bin') + ':/usr/bin:/bin',
+    os.environ.update(VIRTUAL_ENV=str(env), PATH=str(env / 'bin') + (':/opt/cuda/bin' if os.getenv('CUDA_HOME')=='/opt/cuda' else '') + ':/usr/bin:/bin',
                       SHELL='/bin/bash', PIP_INDEX_URL=f'http://127.0.0.1:{port}/simple/',
                       PIP_DISABLE_PIP_VERSION_CHECK='1', PIP_CACHE_DIR='/workspace/.cache/pip')
     return str(python)

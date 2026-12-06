@@ -53,15 +53,19 @@ try{
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $exe=Join-Path $stage 'LabCompute.exe'
 $common=@('/nologo','/optimize+','/target:winexe','/platform:x64','/codepage:65001',"/win32icon:$iconPath","/win32manifest:$(Join-Path $PSScriptRoot app.manifest)",'/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll')
-$files=@('Desktop.cs','DesktopInstance.cs','InstallLocations.cs','SshWorkspace.cs','ProjectLink.cs','NetworkSettings.cs','DesktopFrontend.cs','AiSettings.cs','AiBridge.cs','Completion.cs') | ForEach-Object {Join-Path $PSScriptRoot $_}
-& $csc @common "/out:$exe" '/reference:System.Web.Extensions.dll' '/reference:System.Security.dll' '/reference:System.Net.Http.dll' '/reference:System.IO.Compression.dll' "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.WinForms.dll')" "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.Core.dll')" @files
+$sshFiles=@(& python -B (Join-Path $PSScriptRoot 'ssh-dependencies.py') $stage (Join-Path $projectRoot '.build/sshnet'))
+if($LASTEXITCODE){throw 'SSH dependency verification failed'}
+$redirects=@(foreach($name in $sshFiles){if($name.EndsWith('.dll')){$asm=[Reflection.AssemblyName]::GetAssemblyName((Join-Path $stage $name));$token=[BitConverter]::ToString($asm.GetPublicKeyToken()).Replace('-','').ToLowerInvariant();'<dependentAssembly><assemblyIdentity name="'+$asm.Name+'" publicKeyToken="'+$token+'" culture="neutral"/><bindingRedirect oldVersion="0.0.0.0-'+$asm.Version+'" newVersion="'+$asm.Version+'"/></dependentAssembly>'}})
+[IO.File]::WriteAllText((Join-Path $stage 'LabCompute.exe.config'),'<configuration><runtime><assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">'+($redirects -join '')+'</assemblyBinding></runtime></configuration>')
+$files=@('Invitation.cs','Desktop.cs','DesktopInstance.cs','InstallLocations.cs','SshWorkspace.cs','ProjectLink.cs','NetworkSettings.cs','DesktopFrontend.cs','AiSettings.cs','AiBridge.cs','Completion.cs') | ForEach-Object {Join-Path $PSScriptRoot $_}
+& $csc @common "/reference:$(Join-Path $stage 'Renci.SshNet.dll')" "/out:$exe" '/reference:System.Web.Extensions.dll' '/reference:System.Security.dll' '/reference:System.Net.Http.dll' '/reference:System.IO.Compression.dll' "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.WinForms.dll')" "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.Core.dll')" @files
 if($LASTEXITCODE){throw 'Desktop compilation failed'}
 $frontend=Join-Path $stage 'front-end.zip'
 & python -B (Join-Path $PSScriptRoot 'package-frontend.py') --output $frontend
 if($LASTEXITCODE){throw 'Desktop frontend packaging failed'}
 $payload=Join-Path $stage 'workspace.zip'
 $z=[IO.Compression.ZipArchive]::new([IO.File]::Create($payload),[IO.Compression.ZipArchiveMode]::Create)
-try {foreach($name in @('LabCompute.exe','front-end.zip')+@($members.Values)){[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,(Join-Path $stage $name),$name)}}
+try {foreach($name in @('LabCompute.exe','LabCompute.exe.config','front-end.zip')+@($members.Values)+$sshFiles){[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,(Join-Path $stage $name),$name)}}
 finally{$z.Dispose()}
 $out=Join-Path $OutputDirectory 'LabCompute-Setup-x64.exe'
 & $csc @common "/out:$out" "/resource:$payload,workspace.zip" '/reference:System.IO.Compression.dll' '/reference:System.IO.Compression.FileSystem.dll' (Join-Path $PSScriptRoot 'Setup.cs') (Join-Path $PSScriptRoot 'InstallLocations.cs')

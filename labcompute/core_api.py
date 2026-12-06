@@ -55,6 +55,7 @@ class ChangeAccount(Payload):
 
 
 class NewProject(Payload):
+    cuda_toolkit: str = Field(default='', max_length=8)
     name: str = Field(min_length=1, max_length=64)
     runtime_id: str = Field(default="default", min_length=1, max_length=64)
     kind: str = "general"
@@ -65,6 +66,7 @@ class NewProject(Payload):
 
 
 class ProjectEdit(Payload):
+    cuda_toolkit: str | None = Field(default=None, max_length=8)
     name: str | None = Field(default=None, min_length=1, max_length=64)
     kind: str | None = None
     gpu: int | None = Field(default=None, ge=0, lt=4096)

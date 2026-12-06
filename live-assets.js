@@ -28,6 +28,24 @@ function installedPanel(data){
       '<div class="live-row" data-search="'+esc((p.name+' '+p.version).toLowerCase())+'">'+packageMark(p.name)+'<strong class="row-major">'+esc(p.name)+'</strong><b class="mono">'+esc(p.version)+'</b><small>'+esc(sources[p.source]??p.source)+'</small></div>'
     ).join('')+'</div><p hidden data-none="installed">'+t('没有匹配的软件包','No matching packages')+'</p>';
 }
+function archiveGroups(packages,selected,canSelect,user){
+  const groups=new Map();
+  for(const item of packages){
+    if(!groups.has(item.name))groups.set(item.name,[]);
+    groups.get(item.name).push(item);
+  }
+  return [...groups].map(([name,items])=>{
+    const current=items.find(p=>selected.has(p.id))??items[0];
+    const versions=items.map(p=>[p.id,p.filename+' · '+(p.scope==='shared'?shared():privateScope())]);
+    const search=items.map(p=>p.name+' '+p.version+' '+p.filename).join(' ').toLowerCase();
+    return '<article class="live-entry" data-search="'+esc(search)+'">'+packageMark(name)+' <strong>'+esc(name)+'</strong>'+
+      field(t('版本与构建','Version and build'),select('archive-version',versions,current.id,'data-change="archive-version"'))+
+      items.map(p=>'<div data-archive="'+esc(p.id)+'" '+(p.id===current.id?'':'hidden')+'><small>'+humanBytes(p.size)+'</small><div class="actions">'+
+        '<a class="btn" href="'+esc(endpoint('/packages/'+encodeURIComponent(p.id)+'/download'))+'" download>'+t('下载文件','Download')+'</a>'+
+        (selected.has(p.id)?btn('pkg-remove',t('取消选用','Deselect'),p.id):canSelect?btn('pkg-select',t('选用此版本','Use this version'),p.id,false,p.project_id?'data-private-project="'+esc(p.project_id)+'"':''):'')+
+        (user.role!=='member'||p.scope==='project'?btn('pkg-delete',t('删除此版本','Delete this version'),p.id,false,'data-filename="'+esc(p.filename)+'"'):'')+'</div></div>').join('')+'</article>';
+  }).join('');
+}
 export async function packageView(ctx,project){
   const {user,route,signal}=ctx,projects=ctx.projects??[];
   const target=project?.id??route.p.get('target')??'';
@@ -48,14 +66,11 @@ export async function packageView(ctx,project){
   const heading=project?'<div class="sectionhead"><h2>'+t('环境与软件包','Environment & packages')+'</h2>'+actions+'</div>':title(t('软件包','Packages'),t('导入新的发行包，或选用已保存的版本。','Import a distribution or reuse a saved version.'),actions);
   const selectTarget=project?'':'<div class="live-filters">'+field(t('查看范围','Show packages for'),select('catalog-target',[['',shared()],...projects.map(p=>[p.id,p.name])],target,'data-change="catalog-target"'))+'</div>';
   const serverPackages=project?'':'<section class="live-card">'+field(t('服务器已安装的解释器','Installed server interpreters'),select('catalog-runtime',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),chosen,'data-change="catalog-runtime"'))+installedPanel(inventory)+'</section><h3>'+t('可选安装包','Available archives')+'</h3>';
-  return heading+serverPackages+selectTarget+(runtimeWarning?'<p class="live-problem" role="status">'+esc(runtimeWarning)+'</p>':'')+
+  const usage=response.storage;
+  const capacity=usage?.quota?'<p class="live-hint">'+t('公共库已用','Shared library usage')+' <strong>'+humanBytes(usage.bytes)+' / '+humanBytes(usage.quota)+'</strong> · '+t('磁盘可用','Free disk space')+' '+humanBytes(usage.free)+'</p>':'';
+  return heading+serverPackages+selectTarget+capacity+(runtimeWarning?'<p class="live-problem" role="status">'+esc(runtimeWarning)+'</p>':'')+
     (project?'<dl class="live-facts"><div><dt>'+t('Python 解释器','Python interpreter')+'</dt><dd>'+esc(interpreterText)+'</dd></div><div><dt>'+t('项目环境','Project environment')+'</dt><dd>'+esc(Object.entries(project.env??{}).map(([k,v])=>k+' '+v).join(' · ')||t('尚未选择软件包','No packages selected'))+'</dd></div></dl>'+installedPanel(inventory)+'<h3>'+t('可选安装包','Available archives')+'</h3>':'')+
-    (packages.length?'<div class="live-sectionhead"><label class="filterbox"><input type="search" data-filter="packages" placeholder="'+t('搜索软件包或文件名','Search package or filename')+'"></label></div><div class="live-list" id="packages-list">'+packages.map(p=>{
-      const scope=p.scope==='shared'?shared():privateScope();
-      return '<article class="live-row" data-search="'+esc((p.name+' '+p.filename).toLowerCase())+'">'+packageMark(p.name)+'<div class="row-major"><strong>'+esc(p.name)+' <b class="mono">'+esc(p.version)+'</b></strong><small>'+esc(p.filename)+'</small><small>'+esc(scope)+' · '+humanBytes(p.size)+'</small></div>'+
-        '<div class="actions"><a class="btn" href="'+esc(endpoint('/packages/'+encodeURIComponent(p.id)+'/download'))+'" download>'+t('下载文件','Download')+'</a>'+
-        (selected.has(p.id)?'<span class="live-pill good">'+t('项目已选用','Selected')+'</span>'+btn('pkg-remove',t('取消选用','Deselect'),p.id):(projects.length||project?btn('pkg-select',t('选用此版本','Use this version'),p.id,false,p.scope==='project'?'data-private-project="'+esc(p.project_id)+'"':''):''))+'</div></article>';
-    }).join('')+'</div><p hidden data-none="packages">'+t('没有匹配的软件包','No matching packages')+'</p>':empty(t('这个范围内还没有安装包。','There are no packages in this scope.')));
+    (packages.length?'<div class="live-sectionhead"><label class="filterbox"><input type="search" data-filter="packages" placeholder="'+t('搜索软件包或文件名','Search package or filename')+'"></label></div><div class="live-list" id="packages-list">'+archiveGroups(packages,selected,projects.length||project,user)+'</div><p hidden data-none="packages">'+t('没有匹配的软件包','No matching packages')+'</p>':empty(t('这个范围内还没有安装包。','There are no packages in this scope.')));
 }
 function scopeControls(projects,canShare,preferred){
   const isShared=canShare&&!preferred;
@@ -73,12 +88,19 @@ function projectPick(projects,id){return field(t('目标项目','Target project'
 export async function assetsAction(k,id,ctx,privateProjectId){
   const {user,projects,project,route,refresh,navigate}=ctx;
   const admin=user.role==='owner'||user.role==='admin',preferred=project?.id??route.p.get('target')??'';
+  if(k==='pkg-delete'){
+    const filename=document.querySelector('[data-action="pkg-delete"][data-id="'+CSS.escape(id)+'"]')?.dataset.filename??'';
+    modal({name:t('删除软件包版本','Delete package version'),fields:'<p>'+esc(filename)+'</p>',submit:t('确认删除此版本','Delete this version'),onSave:async()=>{
+      await api('/packages/'+encodeURIComponent(id),{method:'DELETE'});await refresh();
+    }});return;
+  }
   if(k==='pkg-shared-command'&&admin){
     modal({name:t('公共库命令行安装','Install to shared library'),fields:
       field(t('安装命令','Install command'),input('command','','text','placeholder="pip install numpy==2.2.6" required maxlength="512" spellcheck="false"'))+
-      '<p class="live-hint">'+t('支持 pip install 和 pip download，每次导入一个适配服务器 Python 的 PyPI wheel。成员可在项目中选用该版本。依赖缺失时可继续导入依赖。','Use pip install or pip download to import one PyPI wheel for the server Python. Members can select it in their project. Import missing dependencies separately.')+'</p>',
+      '<p class="live-hint">'+t('支持 pip install 和 pip download，可同时输入多个包名，或用 == 指定版本。成员可在项目中选用该版本。系统会按服务器 Python 解析并下载兼容依赖。','Use pip install or pip download with one or more names. Pin versions with ==. Members can select it in their project. Compatible dependencies are included.')+'</p>',
       submit:t('下载到公共库','Download to shared library'),onSave:async f=>{
-        await api('/packages/command',{method:'POST',body:{command:val(f,'command').trim()}});
+        try{await api('/packages/command',{method:'POST',body:{command:val(f,'command').trim()}})}
+        catch(e){if(e.status===404)throw Error(t('服务器未提供公共库命令接口，请更新 Ubuntu 服务端再重试。','Update the Ubuntu backend to enable shared library commands.'));throw e}
         toast(t('软件包已加入公共库','Package added to shared library'));await refresh();
       }});return;
   }

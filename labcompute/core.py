@@ -308,6 +308,8 @@ class Core:
                     db.execute("ALTER TABLE projects ADD COLUMN runtime_id TEXT NOT NULL DEFAULT 'default'")
                 if "runtime_fingerprint" not in project_columns:
                     db.execute("ALTER TABLE projects ADD COLUMN runtime_fingerprint TEXT NOT NULL DEFAULT ''")
+                if "cuda_toolkit" not in project_columns:
+                    db.execute("ALTER TABLE projects ADD COLUMN cuda_toolkit TEXT NOT NULL DEFAULT ''")
                 if "runtime_python" not in project_columns:
                     db.execute("ALTER TABLE projects ADD COLUMN runtime_python TEXT NOT NULL DEFAULT ''")
                 if "preferred_device" not in project_columns:
@@ -581,7 +583,7 @@ class Core:
 
     def _as_project(self, row):
         return {"id": row["id"], "owner": row["owner"], "name": row["name"], "kind": row["kind"],
-                "runtime_id": row["runtime_id"], "runtime_fingerprint": row["runtime_fingerprint"], "runtime_python": row["runtime_python"],
+                "runtime_id": row["runtime_id"], "runtime_fingerprint": row["runtime_fingerprint"], "runtime_python": row["runtime_python"], "cuda_toolkit":row["cuda_toolkit"],
                 "gpu": row["gpu"], "env": json.loads(row["env"]), "cover": json.loads(row["cover"]) if row["cover"] else None,
                 "preferred_device": row["preferred_device"] or ("legacy" if row["gpu"] is not None else "cpu"),
                 "created": row["created"], "updated": row["updated"],
@@ -635,7 +637,9 @@ class Core:
         except RuntimeConfigError as error:
             raise CoreError(503, str(error)) from error
 
-    def create_project(self, actor_id, *, name, kind="general", gpu=None, env=None, cover=None, runtime_id="default",preferred_device=None):
+    def create_project(self, actor_id, *, name, kind="general", gpu=None, env=None, cover=None, runtime_id="default",preferred_device=None,cuda_toolkit=""):
+        from .gpu_software import checked_toolkit
+        checked_toolkit(cuda_toolkit)
         env = {} if env is None else env
         values = self._validate_project_props(name, kind, gpu, env, cover, preferred_device)
         with self.transaction() as db:
@@ -674,15 +678,18 @@ class Core:
                 if _special(directory.lstat()) or not directory.is_dir():
                     raise CoreError(403, "Invalid project directory")
             self._provision("create", actor_id, project_id)
-            db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,preferred_device=?,ready=1 WHERE id=?", (*values, project_id))
+            db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,preferred_device=?,cuda_toolkit=?,ready=1 WHERE id=?", (*values, cuda_toolkit, project_id))
             self._audit(db, actor_id, "project.create", project_id)
             return self._project(db, actor_id, project_id)
 
     def update_project(self, actor_id, project_id, changes):
-        if set(changes) - {"name", "kind", "gpu", "env", "cover","preferred_device"}:
+        if set(changes) - {"name", "kind", "gpu", "env", "cover","preferred_device","cuda_toolkit"}:
             raise CoreError(422, "Unsupported project change")
         with self.transaction() as db:
             old = self._project(db, actor_id, project_id)
+            if "cuda_toolkit" in changes:
+                from .gpu_software import checked_toolkit
+                checked_toolkit(changes["cuda_toolkit"])
             props = old | changes
             if "preferred_device" in changes:
                 if changes["preferred_device"] is None:
@@ -693,8 +700,8 @@ class Core:
             values = self._validate_project_props(*(props[k] for k in ("name", "kind", "gpu", "env", "cover","preferred_device")))
             self._validate_assets(actor_id, project_id, props["env"], props["cover"])
             try:
-                db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,preferred_device=?,updated=? WHERE id=?",
-                           (*values, time.time(), project_id))
+                db.execute("UPDATE projects SET name=?,kind=?,gpu=?,env=?,cover=?,preferred_device=?,cuda_toolkit=?,updated=? WHERE id=?",
+                           (*values, props['cuda_toolkit'] or '', time.time(), project_id))
             except sqlite3.IntegrityError:
                 raise CoreError(409, "Project name already exists") from None
             return self._project(db, actor_id, project_id)

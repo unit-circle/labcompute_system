@@ -30,10 +30,10 @@ def find_tool(name):
     return None
 
 
-def command(binary, *args):
+def command(binary, *args, timeout=3):
     try:
         result = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.DEVNULL, check=True, timeout=3,
+                                stderr=subprocess.DEVNULL, check=True, timeout=timeout,
                                 env={**os.environ, "LC_ALL": "C"},
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return result.stdout.decode("utf-8", "replace")
@@ -71,7 +71,7 @@ def read_node_software():
     compiler = command(nvcc, "--version") if nvcc else ""
     match = re.search(r"\brelease\s+(" + VERSION + r")\b", compiler)
     return {"driver_version": driver, "cuda_driver_max": cuda,
-            "cuda_toolkit": match.group(1) if match else None, "sampled_at": time.time()}
+            "toolkits": toolkit_versions(), "cuda_toolkit": match.group(1) if match else None, "sampled_at": time.time()}
 
 
 class NodeSoftware:
@@ -86,3 +86,49 @@ class NodeSoftware:
                 self.versions = read_node_software()
                 self.expires = time.monotonic() + 60
             return self.versions.copy()
+
+
+
+def toolkit_root(version):
+    if not isinstance(version, str) or not re.fullmatch(r'[0-9]{1,3}\.[0-9]{1,3}', version) or os.name != 'posix':
+        return None
+    root = Path('/usr/local') / ('cuda-' + version)
+    try:
+        if root.resolve(strict=True) != root or not (root/'bin/nvcc').is_file():
+            return None
+        for path in (root, *root.parents, root/'bin', (root/'bin/nvcc').resolve(strict=True)):
+            info = path.stat()
+            if info.st_uid or info.st_mode & 0o022:
+                return None
+        if not (root/'bin/nvcc').resolve().is_relative_to(root):
+            return None
+    except OSError:
+        return None
+    return root
+
+
+def toolkit_versions():
+    return sorted((p.name[5:] for p in Path('/usr/local').glob('cuda-*') if toolkit_root(p.name[5:])),
+                  key=lambda value: tuple(map(int, value.split('.'))), reverse=True)
+
+
+def checked_toolkit(version):
+    if not version:
+        return ''
+    root = toolkit_root(version)
+    if not root:
+        from fastapi import HTTPException
+        raise HTTPException(409, 'The selected CUDA Toolkit is unavailable. Choose an installed version or the default environment.')
+    return str(root)
+
+
+def driver_candidates():
+    tool = find_tool('ubuntu-drivers')
+    if not tool:
+        return []
+    found = set()
+    for line in command(tool, 'devices', timeout=20).splitlines():
+        match = re.match(r'^\s*driver\s*:\s*(nvidia-driver-[0-9]{3,4}(?:-server)?(?:-open)?)\s+-', line)
+        if match:
+            found.add(match[1])
+    return sorted(found)

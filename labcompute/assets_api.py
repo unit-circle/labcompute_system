@@ -2,6 +2,7 @@
 import os
 import shutil
 import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 from typing import Literal
@@ -51,7 +52,11 @@ def listing(request,kind,project,scope):
         rows=assets.visible(db,owner,kind,project,shared_only=scope=='shared')
         if kind=='image':
             return {'images':[assets.describe(r) for r in rows]}
-        return {'packages':[assets.describe(r) for r in rows],
+        usage={}
+        if scope=='shared':
+            usage={'bytes':sum(r['size'] for r in rows),'quota':int(os.getenv('LABCOMPUTE_PACKAGE_QUOTA_BYTES',str(50*1024**3))),
+                   'free':shutil.disk_usage(assets.storage(store)).free}
+        return {'storage':usage,'packages':[assets.describe(r) for r in rows],
                 'selected':[a['id'] for a in assets.selected(db,project) if scope!='shared' or a['scope']=='shared'] if project else []}
 
 
@@ -87,6 +92,9 @@ async def receive(request,scope,project,kind,filename,source,label='',url=None):
 async def _receive(request,scope,project,kind,filename,source,label,url,command=None):
     store,uid=core(request),actor(request)['id']
     root=assets.storage(store)
+    if time.monotonic() >= getattr(request.app.state,'next_library_cleanup',0):
+        request.app.state.next_library_cleanup=time.monotonic()+3600
+        await run_in_threadpool(assets.collect_idle_libraries,store,request.app.state.compute)
     with closing(store.connect()) as db:
         db.execute('BEGIN')
         assets.authorize(db,uid,scope,project)
@@ -116,7 +124,12 @@ async def _receive(request,scope,project,kind,filename,source,label,url,command=
                     raise HTTPException(422,'Empty file.')
         expected = None
         if command is not None:
-            url, expected = await run_in_threadpool(shared_command.resolve, command, root/'tmp')
+            url, expected = command.url, command.digest
+            with closing(store.connect()) as db:
+                existing = db.execute("SELECT * FROM assets WHERE scope='shared' AND kind='package' AND filename=? AND digest=?",
+                                      (command.filename, expected)).fetchone()
+            if existing and (root/'files'/existing['id']).is_file():
+                return {'package':assets.describe(existing),'applied':False,'preparation_error':None}
         if url is not None:
             filename=await run_in_threadpool(fetch_archive,url,path,limit)
         if expected:
@@ -160,7 +173,18 @@ async def install_shared(request: Request, body: SharedCommand):
     if slots.locked():
         raise HTTPException(429, 'Other transfers are in progress. Retry shortly.')
     async with slots:
-        return await _receive(request, 'shared', None, 'package', '', 'command', '', None, body.command)
+        names = await run_in_threadpool(shared_command.plan, body.command, assets.storage(store)/'tmp')
+        records = []
+        for spec in names:
+            try:
+                result = await _receive(request, 'shared', None, 'package', '', 'command', '', None, spec)
+            except HTTPException as error:
+                if records:
+                    saved = ', '.join(record['filename'] for record in records)
+                    raise HTTPException(error.status_code, f"Saved: {saved}. {spec.name}: {error.detail}") from None
+                raise
+            records.append(result['package'])
+        return {**result, 'packages': records}
 
 
 @router.post('/packages/upload',status_code=201)
@@ -199,6 +223,11 @@ def content(request,kind,ident):
                         content_disposition_type='inline' if kind=='image' else 'attachment',
                         headers={'Content-Security-Policy':"default-src 'none'; sandbox",'Cache-Control':'private, no-store',
                                  'X-Content-Type-Options':'nosniff'})
+
+
+@router.delete('/packages/{ident}')
+def delete_archive(request:Request,ident:str):
+    return assets.delete_archive(core(request),actor(request)['id'],ident,request.app.state.compute)
 
 
 @router.get('/packages/{ident}/download')

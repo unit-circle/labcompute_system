@@ -74,7 +74,7 @@ def _relative(value):
                 len(part.encode('utf-8')) > 255 or
                 re.search(r'[\\:<>"|?*\x00-\x1f\x7f]', part) or
                 re.fullmatch(r'(CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³])(?:\..*)?', part, re.I)
-                for part in parts) or parts[0].casefold() == MANIFEST):
+                for part in parts) or parts[0].casefold() in (MANIFEST,'.labcompute-cache-inputs.json')):
         raise _invalid()
     return parts
 
@@ -619,6 +619,9 @@ def build_environment(root, envroot, chosen, accessible, *, live, build_image=No
                     else:
                         _wheel_tree(_dev_wheels(wheels, filenames, local_python), writer)
                 write_manifest(writer, chosen)
+                inputs = sorted({record['digest'] for record in candidates.values()})
+                with (stage/'.labcompute-cache-inputs.json').open('x') as receipt:
+                    json.dump(inputs, receipt)
                 finalize_permissions(stage, public, expected_gid)
                 stage.rename(target)
                 return key

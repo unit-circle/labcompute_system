@@ -217,6 +217,19 @@ class TestOps(unittest.TestCase):
                     core.change_password('operator',password,operator_password)
                     core.update_account('chief','operator',role='admin')
                     operator=core.login('operator',operator_password)[0]
+                    with patch.dict(os.environ, {'LABCOMPUTE_ALLOW_POWER':'1'}), patch('labcompute.ops.systemctl') as execute, patch('labcompute.ops.systemd', return_value=True):
+                        self.assertFalse(read('/ops',token=operator)['capabilities']['power'])
+                        self.assertTrue(read('/ops')['capabilities']['power'])
+                        for action in ('poweroff','reboot'):
+                            endpoint='/ops/power/'+action
+                            confirm={'confirm':socket.gethostname()}
+                            read(endpoint,403,operator,confirm)
+                            read(endpoint,403,member,confirm)
+                            read(endpoint,422,body={'confirm':'incorrect-hostname'})
+                            execute.assert_not_called()
+                            read(endpoint,200,body=confirm)
+                            execute.assert_called_once_with('--no-block',action)
+                            execute.reset_mock()
                     read('/ops/network',token=operator)
                     self.assertEqual(read(container,token=operator)['gpu'],device['gpu'])
                     self.assertEqual(read('/ops/images/'+images[TEMPLATE]['key'],token=operator)['id'],IMAGE_ID)

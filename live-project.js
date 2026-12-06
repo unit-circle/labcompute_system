@@ -110,10 +110,15 @@ export async function filesView(p,path,signal){
         (dir||!f.name.toLowerCase().endsWith('.py')?'':btn('job-new',t('运行','Run'),next))+(dir?'':'<a class="file-download" download href="'+esc(endpoint(projectPath(p.id)+'/download',{path:next}))+'" aria-label="'+esc(t('下载 ','Download ')+f.name)+'">↓</a>')+'</div>';
     }).join('')+'</div>':empty(t('这个文件夹是空的。','This folder is empty.')));
 }
+function cudaPicker(versions,current=''){
+  const items=[['',t('使用运行环境默认设置','Use runtime default')],...(versions??[]).map(v=>[v,'CUDA Toolkit '+v])];
+  if(current&&!items.some(([v])=>v===current))items.push([current,'CUDA '+current+' · '+t('未检测到','Unavailable')]);
+  return field('CUDA Toolkit',select('cuda_toolkit',items,current));
+}
 export async function projectAction(k,ctx){
   const {project,route,navigate,refresh}=ctx;
   if(k==='project-new'){
-    const result=await Promise.allSettled([api('/packages',{query:{scope:'shared'}}),api('/gallery',{query:{scope:'shared'}}),api('/compute'),runtimeCatalog(ctx.signal)]);
+    const result=await Promise.allSettled([api('/packages',{query:{scope:'shared'}}),api('/gallery',{query:{scope:'shared'}}),api('/compute'),runtimeCatalog(ctx.signal),api('/compute/software',{signal:ctx.signal})]);
     const [pkgs,images]=['packages','images'].map((key,i)=>result[i].status==='fulfilled'?(result[i].value[key]??[]):[]);
     if(ctx.signal.aborted)return;
     const picker=projectDevicePicker(ctx,result[2].status==='fulfilled'?result[2].value:null);
@@ -121,7 +126,7 @@ export async function projectAction(k,ctx){
     const fields=field(t('项目名称','Project name'),input('name','','text','required maxlength="64" autocomplete="off"'))+
       '<div class="live-form-grid">'+field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),'general'))+
       field(t('Python 解释器','Python interpreter'),select('runtime_id',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),catalog.default))+'</div>'+
-      picker.control+picker.hint+
+      picker.control+picker.hint+cudaPicker(result[4].value?.toolkits)+
       field(t('公共环境版本','Shared package version'),select('package_id',[['',t('稍后选择','Choose later')],...pkgs.filter(x=>x.scope==='shared').map(x=>[x.id,x.name+' '+x.version])],''))+
       field(t('项目封面','Project cover'),select('cover',[['',t('项目默认封面','Default project cover')],...images.filter(x=>x.scope==='shared').map(x=>[x.id,x.label]),['__upload',t('上传自己的图片','Upload a custom image')]],''))+
       '<div data-custom hidden>'+field(t('图片文件','Image file'),'<input name="custom" type="file" accept="image/jpeg,image/png,image/webp" disabled required>')+'</div>'+
@@ -130,7 +135,7 @@ export async function projectAction(k,ctx){
       const custom=val(f,'cover')==='__upload';f.querySelector('[data-custom]').hidden=!custom;f.elements.custom.disabled=!custom;
     },onSave:async f=>{
       const requested=val(f,'cover'),coverId=requested==='__upload'?'':requested,pkg=val(f,'package_id');
-      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),...picker.changes(val(f,'preferred_device')),cover:coverId?{image_id:coverId}:null}});
+      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),cuda_toolkit:val(f,'cuda_toolkit'),...picker.changes(val(f,'preferred_device')),cover:coverId?{image_id:coverId}:null}});
       const errors=[];
       if(requested==='__upload')try{
         const file=f.elements.custom.files[0],item=await api('/gallery/upload',{method:'POST',query:{scope:'project',project_id:p.id,filename:file.name,label:file.name},raw:file});
@@ -143,13 +148,13 @@ export async function projectAction(k,ctx){
     }});return;
   }
   if(k==='project-settings'){
-    const snapshot=await api('/compute',{signal:ctx.signal}).catch(()=>null);
+    const [snapshot,software]=await Promise.all([api('/compute',{signal:ctx.signal}).catch(()=>null),api('/compute/software',{signal:ctx.signal}).catch(()=>null)]);
     if(ctx.signal.aborted)return;
     const picker=projectDevicePicker(ctx,snapshot,project);
     modal({name:t('项目设置','Project settings'),fields:field(t('项目名称','Project name'),input('name',project.name,'text','required maxlength="64"'))+
       field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),project.kind))+
-      picker.control+picker.hint,onSave:async f=>{
-        await api(projectPath(project.id),{method:'PATCH',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...picker.changes(val(f,'preferred_device'))}});await refresh()}});return;
+      picker.control+picker.hint+cudaPicker(software?.toolkits,project.cuda_toolkit),onSave:async f=>{
+        await api(projectPath(project.id),{method:'PATCH',body:{name:val(f,'name').trim(),kind:val(f,'kind'),cuda_toolkit:val(f,'cuda_toolkit'),...picker.changes(val(f,'preferred_device'))}});await refresh()}});return;
   }
   const dir=route.p.get('dir')??'';
   if(k==='file-new'){navigate('editor',{id:project.id,dir,new:'1'});return}

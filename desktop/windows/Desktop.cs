@@ -63,6 +63,7 @@ namespace LabCompute.Desktop {
                     if(!ChooseMode(target)){target.Dispose();return;}
                     var path=Path.Combine(settingsRoot,"ssh-workspace.json");
                     NetworkOptions.Save(path,form.Profile);sshProfilePath=path;
+                    File.Delete(Path.Combine(settingsRoot,"invitation-location.txt"));
                     if(frontend!=null){frontend.Dispose();frontend=null;}
                     foreach(Form tool in OwnedForms)tool.Close();
                     if(view.CoreWebView2!=null){view.Dispose();view=NewView();Controls.Add(view);}
@@ -71,6 +72,25 @@ namespace LabCompute.Desktop {
                     PrepareSsh(target);ShowConnection("设置已保存。点击连接服务器。");
                 }
             }catch(Exception ex){MessageBox.Show(this,ex.Message,"连接设置");}
+        }
+        async Task ImportInvitation(){
+            if(connecting)return;
+            using(var pick=new OpenFileDialog{Filter="LabCompute 连接文件 (*.labconnect)|*.labconnect",Title="导入实验室连接文件"}){
+                if(pick.ShowDialog(this)!=DialogResult.OK)return;
+                try{
+                    var next=new SshWorkspace(pick.FileName,this);
+                    if(view.Visible&&MessageBox.Show(this,"切换将断开当前工作区。继续？","切换工作区",MessageBoxButtons.OKCancel)!=DialogResult.OK){next.Dispose();return;}
+                    foreach(Form tool in OwnedForms)tool.Close();
+                    ReleaseLink();CancelAi();server=null;
+                    if(frontend!=null){frontend.Dispose();frontend=null;}
+                    if(view.CoreWebView2!=null){view.Dispose();view=NewView();Controls.Add(view);}
+                    if(ssh!=null){ssh.Disconnected-=SshDisconnected;ssh.Dispose();}
+                    sshProfilePath=pick.FileName;PrepareSsh(next);
+                    Directory.CreateDirectory(settingsRoot);
+                    File.WriteAllText(Path.Combine(settingsRoot,"invitation-location.txt"),sshProfilePath);
+                    await OpenServer();
+                }catch(Exception){ShowConnection("导入失败。请重新选择实验室发放的连接文件。");}
+            }
         }
         void PrepareSsh(SshWorkspace target){
             ssh=target;ssh.Disconnected+=SshDisconnected;
@@ -117,6 +137,7 @@ namespace LabCompute.Desktop {
             var tools = new ToolStripMenuItem("工作区(&W)");
             tools.DropDownItems.Add("连接设置", null, (s,e) => ConnectionSettings());
             tools.DropDownItems.Add("SSH 连接模式…", null, (s,e) => ConfigureSsh());
+            tools.DropDownItems.Add("导入实验室连接文件…",null,async(s,e)=>await ImportInvitation());
             tools.DropDownItems.Add("切换 SSH 服务器…", null, (s,e) => ConfigureSsh(true));
             tools.DropDownItems.Add("个人 AI 补全…", null, async (s,e) => await EditAi());
             tools.DropDownItems.Add("重新加载", null, (s,e) => { if(view.Visible && view.CoreWebView2 != null) view.Reload(); });
@@ -131,6 +152,8 @@ namespace LabCompute.Desktop {
             stack.Controls.Add(address);
             var modes=new Button{Text="SSH 连接模式…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
             modes.Click+=(s,e)=>ConfigureSsh();stack.Controls.Add(modes);
+            var invite=new Button{Text="导入实验室连接文件…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
+            invite.Click+=async(s,e)=>await ImportInvitation(); stack.Controls.Add(invite);
             stack.Controls.Add(note);
             enter.Margin = new Padding(3,18,3,3); stack.Controls.Add(enter);
             connect.Controls.Add(stack);
@@ -142,11 +165,17 @@ namespace LabCompute.Desktop {
             Shown += async (s,e) => {
                 settingsRoot=storage;
                 string profile=Path.Combine(storage,"ssh-workspace.json");
+                string location=Path.Combine(settingsRoot,"invitation-location.txt");
+                if(File.Exists(location)){
+                    string path=File.ReadAllText(location).Trim();
+                    if(!File.Exists(path)){ShowConnection("原连接文件已移动，请重新导入。");return;}
+                    profile=path;
+                }
                 if(File.Exists(profile)) {
                     sshProfilePath=profile;
                     try{
                         PrepareSsh(new SshWorkspace(profile,this));
-                        if(!File.Exists(OptionsPath(ssh))&&!ChooseMode(ssh)){ShowConnection("可从 SSH 连接模式选择，或直接连接。");return;}
+                        if(!ssh.Imported&&!File.Exists(OptionsPath(ssh))&&!ChooseMode(ssh)){ShowConnection("可从 SSH 连接模式选择，或直接连接。");return;}
                         await OpenServer();
                     }catch(Exception ex){ShowConnection("SSH 配置读取失败。"+ex.Message);}
                     return;
@@ -271,7 +300,7 @@ namespace LabCompute.Desktop {
             } catch(Exception ex) {
                 if(ssh!=null && !closing) {ssh.Stop();server=null;Text="LabCompute · "+ssh.Name+" · 未连接";}
                 else if(candidate!=null && !closing) Text="LabCompute · "+candidate.Authority+" · 未连接";
-                ShowConnection("连接失败。请核对服务器地址和网络，然后点击连接重试。 " + ex.Message);
+                ShowConnection("连接失败。请核对服务器地址和网络，然后点击连接重试。 " + (ssh!=null&&ssh.Imported?"请确认邀请有效且服务器可达。":ex.Message));
             }
             finally {if(!closing)enter.Enabled=true;connecting=false;}
         }

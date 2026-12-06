@@ -7,7 +7,7 @@
 1. 安装 Python 3.10 或更新版本及 venv。建立仅供服务使用的系统账号 `labcompute`，将代码放在 root 管理的 `/opt/labcompute`，创建 venv 并在其中安装根目录的 `requirements.txt`。让代码与 venv 对服务账号只读。建立该服务账号拥有的 `/data/labcompute`。新装脚本在数据盘建立专用数据树 `/data/labcompute`，并创建根用户维护的 `/data/users` 入口，指向其中的 `users` 目录；现有 `/data/users` 会触发冲突检查。手动部署可将 `LABCOMPUTE_ACCOUNT_PATH` 设为指向同一目录的绝对路径；设置为空时页面显示存储的真实路径。将实际数据根的绝对路径写入 root 管理的 `/etc/labcompute/filesystem-root`，并同步 `LABCOMPUTE_ROOT` 和调度器 `data_root`。使用早期版本的节点沿用自己的根目录、数据和环境配置。服务端项目账户及文件 ACL 配置见 [项目隔离](../core/README.md)。
 2. 将 `portal.env.example` 作为 `/etc/labcompute/portal.env` 的起点。设置正式 HTTPS origin、文件 helper 和已部署服务的实际地址。适配器密钥存入受权限保护的文件，环境配置仅保存路径。将 `/etc/labcompute` 设为 `root:labcompute`、模式 `0751`，以便项目身份读取 `root:root 0644` 的 `compute-runtime.json`。`portal.env` 使用 `0640`，独立的 `credentials` 目录限制为 `0750`，其中文件仅向所需的服务账号开放。运维人员在 systemd 环境相同的设置下以服务账号运行 `/opt/labcompute/venv/bin/python -m labcompute --data /data/labcompute owner <账号>`，交互输入首位群主的密码。
 3. 安装同目录的 systemd unit，重新加载 systemd 后启动门户。它绑定到 `127.0.0.1:18747`。将现有 HTTPS 反向代理连接到这个环回地址，或参考 `Caddyfile.example`。门户依靠配置的公开 origin 验证浏览器写请求，在正式模式使用 Secure 的 HttpOnly 会话 cookie。不要将开发模式发布到公网。
-4. 配置指定 systemd 服务时，使用 root 管理的 polkit 规则，API 和规则都按服务名及操作授权。关机和重启为单独的可选能力，需设置 `LABCOMPUTE_ALLOW_POWER=1` 并在宿主机明确授予服务账号适当的 logind/systemd 权限。页面要求重新输入主机名，服务器记录请求。初次联调先验证服务状态查询，不在运行研究任务的机器上做电源测试。
+4. 配置指定 systemd 服务时，使用 root 管理的 polkit 规则，API 和规则都按服务名及操作授权。关机和重启为单独的可选能力，需设置 `LABCOMPUTE_ALLOW_POWER=1` 并在宿主机明确授予服务账号适当的 logind/systemd 权限。关机与重启仅对群主开放。页面要求重新输入主机名，服务器校验当前账号并记录请求。初次联调先验证服务状态查询，不在运行研究任务的机器上做电源测试。
 5. Portainer 使用受限服务凭据，通过固定 endpoint 管理带 `org.labcompute.managed=1`、`org.labcompute.role=platform` 双标签的平台容器。可选模板 JSON 格式为 `{"metrics":{"image":"registry/image@sha256:<64位摘要>","command":["/app/server"],"memory_bytes":536870912,"cpu_limit":1}}`。填入真实镜像摘要并预先将镜像载入 endpoint。模板创建的容器使用只读根、无宿主目录挂载、无特权或外网。服务器管理页列出受管镜像及其关联的容器或模板。打开详情可核对镜像 ID、平台、大小和创建时间；容器详情区分指定的 GPU UUID、自动选择的数量和设备可见性。成员计算容器由 Slurm 队列分配。
 6. 有 NVIDIA 节点时安装 [监控配置](../monitoring/README.md) 和 [计算适配器](../compute/)。Cockpit 管理链接适合已按对应 OS 权限配置的运维账号。门户管理员的操作由服务端白名单控制。
 
@@ -32,3 +32,34 @@ sudo -u labcompute env HOME=/var/lib/labcompute-worker \
 ## 运维检查
 
 验证域名下登录、会话注销、停用后拒绝访问；用两个不同项目 UID 检查各自项目及公共环境的文件权限；停掉一个采集器、重启门户并检查页面说明与已有任务。备份覆盖数据库和项目内容，包含用户私有数据和凭据验证信息，使用受控离线存储。后端适配器不可用时 API 返回明确状态，便于逐项接入。
+
+
+### 为成员签发长期连接文件
+
+使用 Windows 工作台的「导入实验室连接文件…」打开群主发放的 `.labconnect`。成员随后用各自的平台账号登录。增删成员、停用账号、修改密码均在服务器生效。桌面端记住原文件位置以便重连，受限 SSH 身份在内存中使用。
+
+在 Ubuntu 上以工作台的 SSH 转接账号运行以下命令，将 `LAB_SSH_HOST` 换成成员实际可达的 SSH 主机名。系统 Python 需要 `cryptography`。自定义 SSH 或工作台端口可分别传入 `--ssh-port` 与 `--portal-port`。
+
+```sh
+install -d -m 0700 ~/.ssh/labcompute-connect
+install -m 0700 deploy/portal/labcompute-connect.py ~/.ssh/labcompute-connect/relay.py
+/usr/bin/python3 -I ~/.ssh/labcompute-connect/relay.py --host LAB_SSH_HOST --output ~/.ssh/labcompute-connect/workspace.labconnect
+```
+
+签发器向 `authorized_keys` 追加独立公钥并绑定固定命令。每次转接只能打开本工作台或规定目录中的 Notebook 会话，Notebook 继续校验会话令牌。由同一个 Unix 身份运行门户时，群主可以在「服务器管理 → 主机」下载这份文件。群主负责在实验室内分发文件。撤销整份邀请时，删除签发器打印的标签所对应的公钥条目并终止该邀请已建立的 SSH 会话。
+
+工作台路由许可由站点密钥使用 AES-GCM 加密并验证。建立 SSH 所需的入口及主机公钥可从文件中还原。持有文件的人可以到达登录页。文件中的转接凭据具有访问该入口的能力，请按实验室访问资料保管。各站点单独签发，公开发行包只包含程序。
+
+### 软件库和计算环境维护
+
+「软件包 → 公共库命令行安装」支持同时导入多个具名 PyPI 包及其兼容 wheel 依赖，例如 `pip3 install torch torchvision`。可用 `==` 固定版本，解析依据是服务端 Python。公共库按发行包和构建管理，成员在项目环境中选用。管理员可删除未被引用的版本。工作台回收中断传输的临时文件、构建暂存目录，以及闲置超过七天且归档仍齐全的未引用环境缓存。
+
+项目创建和项目设置可选择标准目录 `/usr/local/cuda-M.m` 中的 CUDA Toolkit。SSH 项目会话与 Slurm 作业在启动时使用所选 Toolkit 的只读挂载。服务器管理页的 NVIDIA 驱动选择记录维护意向，驱动的实际安装和主机重启由维护人员在维护窗口进行。
+
+
+
+### 现有 SSH 账号的一次性主机电源授权
+
+当门户作为 systemd 用户服务运行时，在服务器上通过 `sudo sh deploy/portal/enable-owner-power.sh UNIX_ACCOUNT PORTAL_UNIT ABSOLUTE_STATE_SQLITE3_PATH` 安装电源代理。三个参数分别是运行门户的 Unix 账号、实际运行的用户服务单元名以及门户的状态数据库绝对路径。安装完成后 `labcompute-owner-power.socket` 随系统启动。代理同时检查调用进程的 Unix 身份、门户服务的 MainPID 和群主电源确认密码，只接受状态探测、关机和重启三种请求。
+
+群主输入主机名和**首次授权时的群主平台密码**确认电源操作，无需再次输入 Linux sudo 密码。系统仅保留独立的密码校验值。后续修改平台登录密码不会自动修改电源确认密码。需要轮换时，管理员在维护窗口将 `/etc/labcompute-owner-power/owner.json` 移到 root 私有的备份位置，再执行同一安装命令。撤销主机授权可执行 `sudo systemctl disable --now labcompute-owner-power.socket`。

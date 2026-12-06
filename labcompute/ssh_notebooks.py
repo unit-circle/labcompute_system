@@ -171,6 +171,11 @@ class SSHNotebooks:
                        '--setenv', 'LANG', 'C.UTF-8', '--setenv', 'USER', 'project', '--setenv', 'LOGNAME', 'project', '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp',
                        '--ro-bind', '/usr/bin', '/usr/bin', '--ro-bind', '/usr/lib', '/usr/lib',
                        '--ro-bind', '/usr/share', '/usr/share', '--symlink', 'usr/bin', '/bin', '--symlink', 'usr/lib', '/lib']
+                from .gpu_software import checked_toolkit
+                toolkit = checked_toolkit(info.get('cuda_toolkit'))
+                if toolkit:
+                    cmd += ['--ro-bind', toolkit, '/opt/cuda', '--setenv', 'CUDA_HOME', '/opt/cuda',
+                            '--setenv', 'LD_LIBRARY_PATH', '/opt/cuda/lib64']
                 for name in ('passwd', 'group', 'hosts'):
                     cmd += ['--ro-bind', str(folder / name), '/etc/' + name]
                 if Path('/usr/lib64').exists():
@@ -230,7 +235,7 @@ class SSHNotebooks:
                 from .notebook_kernel import environment_path
                 public = dict(project_python=str(environment_path(runtime['fingerprint']) / 'bin/python'), id=ident, kind='jupyter', owner=owner, project_id=project, project_name=info['name'],
                               cpus=count, memory_mb=memory, gpus=gpu_count, gpu_uuids=devices, time_minutes=minutes, runtime_id=runtime['id'])
-                self.sessions[project] = dict(public=public, owner=owner, unit=unit, token=secret, sock=sock,
+                self.sessions[project] = dict(public=public, overlays=tuple(overlays), owner=owner, unit=unit, token=secret, sock=sock,
                                               cores=cores[:count], devices=devices, folder=folder, process=process, relay=relay, registry=registry,
                                               expires=time.monotonic()+minutes*60)
                 threading.Thread(target=registry.serve_forever, daemon=True).start()

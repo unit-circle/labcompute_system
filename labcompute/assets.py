@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS assets(
  media TEXT NOT NULL, size INTEGER NOT NULL, digest TEXT NOT NULL, created_at REAL NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS package_filenames ON assets(COALESCE(project_id,''),filename COLLATE NOCASE) WHERE kind='package';
+CREATE TABLE IF NOT EXISTS deleted_archives(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS selected_packages(
  project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
  name TEXT NOT NULL, PRIMARY KEY(project_id,name)
@@ -170,6 +171,11 @@ def put(core,uid,scope,project,kind,path,filename,source,label=''):
     try:
         with core.transaction() as db:
             authorize(db,uid,scope,project)
+            if kind == 'package' and source == 'command':
+                previous = db.execute('SELECT * FROM assets WHERE kind=? AND project_id IS ? AND filename=? COLLATE NOCASE',
+                                      (kind, project, filename)).fetchone()
+                if previous and previous['digest'] == digest.hexdigest():
+                    return describe(previous)
             size=path.stat().st_size
             cap=int(os.getenv('LABCOMPUTE_PACKAGE_QUOTA_BYTES',str(50*1024**3)))
             used=db.execute('SELECT COALESCE(sum(size),0) FROM assets WHERE project_id IS ?', (project,)).fetchone()[0]
@@ -355,3 +361,98 @@ def purge_projects(core,projects):
                 ids=[a[0] for a in db.execute('SELECT id FROM assets WHERE project_id=?',(project,))]
             for ident in ids:
                 (storage(core)/'files'/ident).unlink(missing_ok=True)
+
+
+
+def reclaim_staging(core):
+    """Called by the exclusive portal on startup; builds may also run in another service."""
+    from .environments import cache_writer
+    root = storage(core)
+    for entry in (root/'tmp').iterdir():
+        if re.fullmatch(r'tmp[a-z0-9_]{8}', entry.name) and not entry.is_symlink():
+            if entry.is_dir():
+                shutil.rmtree(entry)
+            elif entry.is_file():
+                entry.unlink()
+    with core.transaction() as db:
+        for (ident,) in db.execute('SELECT id FROM deleted_archives').fetchall():
+            if re.fullmatch('[0-9a-f]{32}', ident):
+                (root/'files'/ident).unlink(missing_ok=True)
+                db.execute('DELETE FROM deleted_archives WHERE id=?', (ident,))
+    try:
+        with cache_writer(root):
+            for pattern, parent in [('wheelhouse-*', root), ('*/.build-*', core.libraries)]:
+                for entry in parent.glob(pattern):
+                    if entry.is_dir() and not entry.is_symlink() and not entry.parent.is_symlink():
+                        shutil.rmtree(entry)
+    except HTTPException as error:
+        if error.status_code != 429:
+            raise
+
+
+def delete_archive(core, uid, ident, compute):
+    row = accessible_asset(core, uid, 'package', ident)
+    with compute.guard(), compute.notebooks.lock, _guard_lock, core.transaction() as db:
+        authorize(db, uid, row['scope'], row['project_id'])
+        if any(root == core.root for root, _ in _building):
+            raise HTTPException(409, 'An environment build is in progress. Retry after it finishes.')
+        if db.execute('SELECT 1 FROM selected_packages WHERE asset_id=?', (ident,)).fetchone():
+            raise HTTPException(409, 'A project uses this version.')
+        folders = set(active_libraries(compute))
+        for env in db.execute('SELECT * FROM resolved_environments'):
+            if row['project_id'] and row['project_id'] != env['project_id']:
+                continue
+            folders.add(core.libraries / ('shared' if env['public'] else env['project_id']) / env['directory'])
+        for folder in folders:
+            try:
+                packages = json.loads((folder/'.labcompute-environment.json').read_bytes())['packages']
+                used = any(p['name']==row['name'] and p['version']==row['version'] for p in packages)
+            except (OSError, ValueError, KeyError, TypeError):
+                raise HTTPException(409, 'Cannot verify all project dependency references.') from None
+            if used:
+                raise HTTPException(409, 'A project uses this version as a dependency.')
+        db.execute('INSERT OR IGNORE INTO deleted_archives(id) VALUES(?)', (ident,))
+        db.execute('DELETE FROM assets WHERE id=?', (ident,))
+    (storage(core)/'files'/ident).unlink(missing_ok=True)
+    with core.transaction() as db:
+        db.execute('DELETE FROM deleted_archives WHERE id=?', (ident,))
+    return {'deleted':True}
+
+
+
+
+def active_libraries(compute):
+    from .compute_backends import TERMINAL
+    paths={Path(v) for session in compute.notebooks.sessions.values() for v in session.get('overlays',())}
+    for row in compute.rows():
+        if row['state'] not in TERMINAL:
+            paths.update(Path(v) for v in json.loads(row['env']))
+    return paths
+
+
+def collect_idle_libraries(core, compute):
+    from .environments import cache_writer
+    cutoff = time.time()-7*86400
+    try:
+        with compute.guard(), compute.notebooks.lock, _guard_lock, cache_writer(storage(core)), core.transaction() as db:
+            if any(root==core.root for root, _ in _building):
+                return
+            keep=active_libraries(compute)
+            for row in db.execute('SELECT * FROM resolved_environments'):
+                keep.add(core.libraries/('shared' if row['public'] else row['project_id'])/row['directory'])
+            for receipt in core.libraries.glob('*/*/.labcompute-cache-inputs.json'):
+                directory=receipt.parent
+                if (directory in keep or directory.stat().st_mtime>=cutoff or receipt.is_symlink() or
+                        directory.is_symlink() or directory.parent.is_symlink() or not re.fullmatch('[0-9a-f]{64}',directory.name)):
+                    continue
+                try:
+                    digests=json.loads(receipt.read_bytes())
+                except (OSError, ValueError):
+                    continue
+                scope=directory.parent.name
+                records=db.execute("SELECT digest FROM assets WHERE kind='package' AND (project_id IS NULL OR project_id=?)",(scope,))
+                if isinstance(digests,list) and digests and all(isinstance(d,str) for d in digests) and set(digests)<={r[0] for r in records}:
+                    shutil.rmtree(directory)
+    except HTTPException as error:
+        if error.status_code!=429:
+            raise

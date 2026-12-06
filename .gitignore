@@ -10,6 +10,8 @@ __pycache__/
 *.pem
 *.key
 *.token
+*.labconnect
+seal.key
 .labcompute/
 node_modules/
 .build/

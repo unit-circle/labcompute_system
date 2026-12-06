@@ -231,6 +231,13 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
     # Keep user-level simulation caches beside project data across batch and notebook sessions.
     cmd+=["--env","XDG_CACHE_HOME=/workspace/.cache","--env","TORCH_HOME=/workspace/.cache/torch",
           "--env","HF_HOME=/workspace/.cache/huggingface"]
+    cuda=payload.get("cuda_toolkit","")
+    if cuda:
+        require(isinstance(cuda,str) and re.fullmatch(r"[0-9]{1,3}\.[0-9]{1,3}",cuda))
+        toolkit=trusted(Path("/usr/local")/("cuda-"+cuda))
+        require((toolkit/"bin/nvcc").is_file())
+        cmd+=["--bind",str(toolkit)+":/opt/cuda:ro","--env","CUDA_HOME=/opt/cuda",
+              "--env","PREPEND_PATH=/opt/cuda/bin","--env","LD_LIBRARY_PATH=/opt/cuda/lib64:/.singularity.d/libs"]
     if env_dirs:
         cmd+=["--env","PYTHONPATH="+":".join(env_dirs)]
     if gpus:cmd+=["--nv"]

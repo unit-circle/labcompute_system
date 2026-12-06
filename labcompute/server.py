@@ -77,6 +77,9 @@ def create_app(root=None,*,production=None,local_setup=None):
     @asynccontextmanager
     async def lifespan(app):
         with workspace_lock(directory):
+            if ops.POWER_SOCKET.is_socket():
+                import logging
+                logging.getLogger('uvicorn.error').info('Owner power broker readiness: %s', ops.broker_power('probe'))
             yield
     app=FastAPI(title='LabCompute',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
     app.state.asset_transfers=asyncio.Semaphore(3)
@@ -85,9 +88,11 @@ def create_app(root=None,*,production=None,local_setup=None):
         app.state.core=store
         app.state.cookie_secure=live or origin.startswith('https://')
         assets.init_assets(store)
+        assets.reclaim_staging(store)
         store.validate_env=lambda uid,p,env:assets.validate_env(store,uid,p,env)
         store.validate_cover=lambda uid,p,image:assets.validate_cover(store,uid,p,image)
         compute_api.install_compute(app)
+        assets.collect_idle_libraries(store,app.state.compute)
         def cleanup(ids):
             app.state.compute.clean_projects(ids)
             assets.purge_projects(store,ids)

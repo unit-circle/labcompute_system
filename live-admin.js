@@ -1,4 +1,4 @@
-import {api,t,esc,title,btn,empty,field,input,select,val,humanBytes,localTime,modal,toast,external,roleName} from './live-base.js';
+import {api,endpoint,t,esc,title,btn,empty,field,input,select,val,humanBytes,localTime,modal,toast,external,roleName} from './live-base.js';
 
 const canManage=(actor,row)=>actor.id!==row.id&&(actor.role==='owner'&&row.role!=='owner'||actor.role==='admin'&&row.role==='member');
 export async function accountsView({user,signal}){
@@ -130,7 +130,7 @@ export async function refreshNetwork(ctx){
   try{await task}finally{networkRequests.delete(panel)}
 }
 
-export async function opsView({signal}){
+export async function opsView({signal,user}){
   const info=await api('/ops',{signal}),node=info.node??{},cap=info.capabilities??{},links=info.links??{};
   const power=info.power_telemetry??{},powerReasons={
     permission:t('采集服务需要读取 IPMI 传感器的权限','IPMI sensor access requires the read-only collector'),
@@ -141,17 +141,17 @@ export async function opsView({signal}){
   const services=info.services??[],containers=info.containers??[],templates=info.templates??[];
   return title(t('服务器管理','Server management'),node.hostname??'',btn('refresh',t('刷新','Refresh'))) +
     '<section class="live-card perf-panel" data-performance><h2>'+t('服务器性能','Server performance')+'</h2><p>'+t('正在读取设备…','Reading devices…')+'</p></section>'+
-    Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
+    Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(user.role==='owner'&&cap.invitation?'<a class="btn" href="'+esc(endpoint('/ops/invitation'))+'" download="LabCompute.labconnect">'+t('下载实验室连接文件','Download workspace invitation')+'</a>':'')+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
     '<dl class="live-facts">'+nodeFact(t('操作系统','Operating system'),esc(node.platform??'—'))+nodeFact(t('内核','Kernel'),esc(node.kernel??'—'))+nodeFact(t('逻辑处理器','Logical processors'),esc(node.cpu_count??'—'))+nodeFact(t('物理内存','Memory'),humanBytes(node.memory_bytes))+
     nodeFact(t('可用内存','Available memory'),humanBytes(node.memory_available_bytes))+
-    '</dl></section>'+storagePanel(node.storage)+networkPanel(node)+
+    '</dl>'+btn('ops-driver',t('选择维护窗口使用的驱动','Choose driver for maintenance'))+'</section>'+storagePanel(node.storage)+networkPanel(node)+
     '<div class="live-admin-grid"><section class="live-card"><div class="sectionhead"><h2>'+t('系统服务','System services')+'</h2><span class="live-pill">'+textState(cap.systemd)+'</span></div>'+
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('受管容器','Managed containers')+'</h2><span class="live-pill">'+textState(cap.portainer)+'</span></div>'+(cap.portainer&&templates.length?btn('ops-create',t('从模板创建容器','Create from template'),'',true):'')+
     (containers.length?containers.map(c=>'<article class="live-entry"><strong>'+esc(c.name??c.id)+'</strong><small>'+esc(c.image)+' · '+esc(c.state)+'</small><div class="actions">'+(cap.portainer===true?btn('ops-gpu-detail',t('查看 GPU 绑定','View GPU bindings'),c.id)+btn('ops-container',String(c.state).toLowerCase()==='running'?t('停止','Stop'):t('启动','Start'),c.id,false,'data-operation="'+(String(c.state).toLowerCase()==='running'?'stop':'start')+'"'):'')+'</div></article>').join(''):empty(t('暂无受管容器。','No managed containers.')))+'</section></div>'+imageInventory(info.images??[])+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('整机电源监测','Chassis power monitoring')+'</h2><span class="live-pill">'+esc(powerReasons[power.status]??(power.status==='ready'?t('已采样','Sampled'):t('未知','Unknown')))+'</span></div>'+
-    '<dl class="live-facts">'+nodeFact(t('整机瞬时功耗','Chassis input power'),Number.isFinite(power.watts)?power.watts+' W':'—')+(power.supplies?.length?power.supplies.map(p=>nodeFact(esc(p.name),esc([p.status,p.reading].filter(Boolean).join(' · ')))).join(''):nodeFact(t('电源模块状态','Power supply status'),t('暂无模块读数','No module readings')))+nodeFact(t('关机和重启权限','Shutdown and restart controls'),textState(cap.power))+'</dl>'+
-    (cap.power===true?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot"')+btn('ops-power',t('关机','Power off'),node.hostname,false,'data-operation="poweroff"')+'</div>':'')+'</section>'+auditPanel(info.audit??[]);
+    '<dl class="live-facts">'+nodeFact(t('整机瞬时功耗','Chassis input power'),Number.isFinite(power.watts)?power.watts+' W':'—')+(power.supplies?.length?power.supplies.map(p=>nodeFact(esc(p.name),esc([p.status,p.reading].filter(Boolean).join(' · ')))).join(''):nodeFact(t('电源模块状态','Power supply status'),t('暂无模块读数','No module readings')))+(user.role==='owner'?nodeFact(t('关机和重启','Shutdown and restart'),cap.power?t('已启用','Enabled'):t('服务器未启用电源控制','Host power controls are disabled')):'')+'</dl>'+
+    (user.role==='owner'?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+btn('ops-power',t('关闭服务器','Shut down server'),node.hostname,false,'data-operation="poweroff" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+'</div>':'')+'</section>'+auditPanel(info.audit??[]);
 }
 export async function adminAction(action,id,el,{refresh}){
   if(action==='account-new'){
@@ -162,7 +162,7 @@ export async function adminAction(action,id,el,{refresh}){
   if(action==='account-role'||action==='account-state'||action==='account-delete'){
     const remove=action==='account-delete';
     modal({name:el.textContent,fields:'<p><strong>'+esc(id)+'</strong></p>'+
-      (remove?'<p class="live-hint">'+t('销户会移除该账号和项目目录。请再次输入账号名。','Deletion removes this account and its project folder. Re-enter the username.')+'</p>'+field(t('确认账号名','Confirm username'),input('confirm','','text','required autocomplete="off"')):''),
+      (remove?'<p class="live-hint">'+t('销户会移除该账号和项目目录。请再次输入账号名。','Deletion removes this account and its project folder. Re-enter the username.')+'</p>'+field(t('确认账号名','Confirm username'),input('confirm','','text','required autocomplete="off"')):'')+(power&&el.dataset.proof==='1'?field(t('群主电源确认密码','Owner power confirmation password'),input('password','','password','required autocomplete="off"')):''),
       submit:el.textContent,onSave:async f=>{
         if(remove&&val(f,'confirm')!==id)throw Error(t('账号名不匹配。','The username does not match.'));
         await api('/accounts/'+encodeURIComponent(id),remove?{method:'DELETE',query:{confirm:id}}:{method:'PATCH',body:action==='account-role'?{role:el.dataset.role}:{enabled:el.dataset.enable==='true'}});
@@ -175,11 +175,19 @@ export async function adminAction(action,id,el,{refresh}){
       field(t('容器名称','Container name'),input('name','','text','required maxlength="63" autocomplete="off"')),onSave:async f=>{
         await api('/ops/containers',{method:'POST',body:{template:val(f,'template'),name:val(f,'name').trim()}});await refresh()}});return;
   }
+  if(action==='ops-driver'){
+    const data=await api('/ops/drivers');
+    const choices=data.candidates.map(n=>[n,n]);
+    const status=data.pending?'<p>'+t('已登记的维护版本','Recorded maintenance selection')+' · '+esc(data.pending)+'</p>':'';
+    const hint='<p>'+t('保存后由维护人员在维护窗口安装。','The operator installs the selected driver during a maintenance window.')+'</p>';
+    modal({name:t('服务器 NVIDIA 驱动','Server NVIDIA driver'),fields:status+hint+(choices.length?field(t('硬件适配的驱动包','Compatible driver packages'),select('driver',choices,data.pending)):empty(t('Ubuntu 未报告适配此硬件的驱动包。','Ubuntu reported no matching driver packages.'))),
+      ...(choices.length?{submit:t('保存维护版本','Save maintenance selection'),onSave:async f=>{await api('/ops/drivers',{method:'POST',body:{package:val(f,'driver')}});toast(t('驱动维护版本已保存','Driver selection saved'))}}:{})});return;
+  }
   if(action.startsWith('ops-')){
     const operation=el.dataset.operation,power=action==='ops-power';
     const path=power?'/ops/power/'+operation:'/ops/'+(action==='ops-service'?'services':'containers')+'/'+encodeURIComponent(id)+'/'+operation;
-    modal({name:el.textContent,fields:'<p class="mono">'+esc(id)+'</p>'+(power?field(t('输入主机名确认','Enter the hostname to confirm'),input('confirm','','text','required autocomplete="off"')):''),
+    modal({name:el.textContent,fields:(power?'<p>'+t('此操作会中断整台服务器上的任务、SSH 连接和 Jupyter 会话。','This interrupts jobs, SSH connections, and Jupyter sessions on the entire server.')+'</p>':'')+'<p class="mono">'+esc(id)+'</p>'+(power?field(t('输入主机名确认','Enter the hostname to confirm'),input('confirm','','text','required autocomplete="off"')):''),
       submit:el.textContent,onSave:async f=>{if(power&&val(f,'confirm')!==id)throw Error(t('主机名不匹配。','The hostname does not match.'));
-        await api(path,{method:'POST',body:power?{confirm:id}:undefined});toast(t('操作已提交','Operation submitted'));await refresh()}});
+        await api(path,{method:'POST',body:power?{confirm:id,...(el.dataset.proof==='1'?{password:val(f,'password')}:{})}:undefined});toast(t('操作已提交','Operation submitted'));await refresh()}});
   }
 }

@@ -17,7 +17,8 @@ from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request as URLRequest, build_opener
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, ConfigDict
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, ConfigDict, SecretStr
 
 from .core_api import actor,core
 from .network import NetworkSampler
@@ -388,7 +389,7 @@ def network(request:Request):
 
 @router.get('/ops')
 def summary(request:Request):
-    manager(request)
+    user=manager(request)
     adapter=Portainer()
     services,containers,available,errors=[],[],{},{}
     ready=systemd()
@@ -413,8 +414,9 @@ def summary(request:Request):
                  ORDER BY seq DESC LIMIT 50""")]
     return {'power_telemetry':power_snapshot(),'audit':history,'node':node_info(core(request).homes),'services':services,'containers':containers,
             'images':managed_images(containers,available),
-            'capabilities':{'systemd':ready,'portainer':adapter.enabled and 'portainer' not in errors,
-                            'power':ready and os.getenv('LABCOMPUTE_ALLOW_POWER')=='1'},
+            'capabilities':{'invitation':user['role']=='owner' and invitation_file().is_file(),'systemd':ready,'portainer':adapter.enabled and 'portainer' not in errors,
+                            'power_password':user['role']=='owner' and POWER_SOCKET.is_socket(),
+                            'power':user['role']=='owner' and power_ready(ready)},
             'templates':[{'id':k,'image':v['image']} for k,v in available.items()],
             'errors':errors,'links':links(['cockpit','grafana','ondemand'])}
 
@@ -431,6 +433,29 @@ def container_detail(request:Request,ident:str):
 def image_detail(request:Request,key:str):
     manager(request)
     return Portainer().image_info(key)
+
+
+POWER_SOCKET = Path('/run/labcompute-owner-power.sock')
+
+
+def broker_power(action,password=''):
+    try:
+        with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as peer:
+            peer.settimeout(5)
+            peer.connect(str(POWER_SOCKET))
+            peer.sendall(json.dumps({'action':action,'password':password}).encode()+b'\n')
+            with peer.makefile('rb') as reply:
+                return reply.readline(16)==b'OK\n'
+    except OSError:
+        return False
+
+
+def power_ready(ready):
+    if not ready:
+        return False
+    if POWER_SOCKET.is_socket():
+        return broker_power('probe')
+    return os.getenv('LABCOMPUTE_ALLOW_POWER')=='1'
 
 
 def systemctl(*args):
@@ -486,15 +511,64 @@ def lifecycle(request:Request,ident:str,action:str):
 
 class Confirmation(BaseModel):
     confirm:str
+    password:SecretStr | None = None
 
 
 @router.post('/ops/power/{action}')
 def power(request:Request,action:str,body:Confirmation):
     user=manager(request)
-    if action not in ('reboot','poweroff') or os.getenv('LABCOMPUTE_ALLOW_POWER')!='1':
+    if user['role'] != 'owner':
+        raise HTTPException(403,'Only the workspace owner can shut down or reboot the host.')
+    if action not in ('reboot','poweroff') or not power_ready(systemd()):
         raise HTTPException(403,'Power controls are disabled.')
     if body.confirm != socket.gethostname():
         raise HTTPException(422,'Enter the exact hostname to confirm.')
     with operation(request,user,'power.'+action,socket.gethostname()):
-        systemctl('--no-block',action)
+        if POWER_SOCKET.is_socket():
+            if not body.password or not broker_power(action,body.password.get_secret_value()):
+                raise HTTPException(403,'Power confirmation failed. Verify the owner confirmation password or contact the host operator.')
+        else:
+            systemctl('--no-block',action)
     return {'accepted':True,'action':action}
+
+
+
+class DriverSelection(BaseModel):
+    package: str
+
+
+@router.get('/ops/drivers')
+def drivers(request: Request):
+    manager(request)
+    from .gpu_software import driver_candidates
+    with closing(core(request).connect()) as db:
+        row = db.execute("SELECT target FROM audit_core WHERE action='driver.select' ORDER BY seq DESC LIMIT 1").fetchone()
+    return {'candidates':driver_candidates(), 'pending':row['target'] if row else None}
+
+
+@router.post('/ops/drivers')
+def select_driver(request: Request, body: DriverSelection):
+    user = manager(request)
+    from .gpu_software import driver_candidates
+    if body.package not in driver_candidates():
+        raise HTTPException(422, 'Select a driver reported by Ubuntu for this hardware.')
+    audit(request, user, 'driver.select', body.package)
+    return {'pending':body.package}
+
+
+
+
+def invitation_file():
+    return Path.home()/'.ssh'/'labcompute-connect'/'workspace.labconnect'
+
+
+@router.get('/ops/invitation')
+def download_invitation(request: Request):
+    user = manager(request)
+    if user['role']!='owner':
+        raise HTTPException(403,'Only the workspace owner can export the invitation.')
+    path = invitation_file()
+    if not path.is_file() or path.is_symlink():
+        raise HTTPException(404,'No workspace invitation has been issued.')
+    return FileResponse(path,media_type='application/octet-stream',filename='LabCompute.labconnect',
+                        headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'})

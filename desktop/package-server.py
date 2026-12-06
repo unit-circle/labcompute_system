@@ -35,7 +35,7 @@ SECTIONS = {
            labcompute_queue/manifest.yml labcompute_queue/passenger_wsgi.py labcompute_queue/public/.keep''',
     'deploy/core/': 'README.md backup.md labcompute-fs',
     'deploy/monitoring/': 'README.md dcgm-counters.csv labcompute-storage.service labcompute-storage.timer labcompute-power.service labcompute-power.timer grafana-datasource.yml grafana-provider.yml labcompute-gpus.json prometheus.yml',
-    'deploy/portal/': 'README.md 50-labcompute-services.rules Caddyfile.example install.sh labcompute.service portal.env.example prepare-release.sh',
+    'deploy/portal/': 'enable-owner-power.sh labcompute-power-control.py labcompute-connect.py README.md 50-labcompute-services.rules Caddyfile.example install.sh labcompute.service portal.env.example prepare-release.sh',
     'desktop/': 'README.md',
     'desktop/terminal/': 'index.html app.js xterm.css xterm.js LICENSE',
     'desktop/brands/': 'SOURCES.md franka-login.jpg jupyter.svg matplotlib.ico numpy.svg opencv.png pandas.svg python.png pytorch.webp scipy.svg',
