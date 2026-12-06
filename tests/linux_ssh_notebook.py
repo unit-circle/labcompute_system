@@ -44,6 +44,11 @@ def main():
         assert service.available
         runtimes = core.runtimes('tester')['runtimes']
         print('Runtime inventory:', [(p['python'], len(installed_runtime(core,p['id'])['packages'])) for p in runtimes], flush=True)
+        engine = Path(os.environ['LABCOMPUTE_NOTEBOOK_RUNTIME']) / 'python/bin/python'
+        for profile in runtimes:
+            if str(engine) in profile['label']:
+                observed = installed_runtime(core, profile['id'])['packages']
+                assert any(p['name'].lower() == 'ipykernel' for p in observed)
         alternate = runtimes[0] if args.default_python else next((p for p in runtimes if p['id'] != 'default'), runtimes[0])
         project = core.create_project('tester', name='Notebook QA', runtime_id=alternate['id'])
         pid = project['id']
