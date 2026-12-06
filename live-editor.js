@@ -2,14 +2,17 @@ import {renderEditor,syncEditor} from './project-editor.js';
 import {prefs} from './appearance.js';
 import {api,projectPath,endpoint,t,esc,humanBytes,controls,paint,modal,toast,btn,field,input} from './live-base.js';
 import {childPath,parentPath} from './live-project.js';
+import * as ide from './live-ide.js';
 
 let draft=null;
-export const dirty=()=>!!draft&&(draft.content!==draft.baseContent||draft.name!==draft.baseName);
-export const clearDraft=()=>{draft=null};
+function modified(d){return !!d&&(d.content!==d.baseContent||d.name!==d.baseName)}
+export const dirty=()=>modified(draft)||ide.hasUnsaved(modified);
+export const clearDraft=()=>{ide.closeWorkspace();draft=null};
 export function editorPath(){return draft?.url}
 function status(){
   const el=document.querySelector('[data-editor-status]');if(!el||!draft)return;
-  el.textContent=draft.busy?t('保存中…','Saving…'):!draft.path||dirty()?t('未保存','Unsaved'):t('已保存','Saved');
+  el.textContent=draft.busy?t('保存中…','Saving…'):!draft.path||modified(draft)?t('未保存','Unsaved'):t('已保存','Saved');
+  ide.updateLabels(draft,modified);
 }
 function problem(message){const el=document.querySelector('[data-editor-error]');if(el){el.textContent=message;if(message)el.focus()}}
 function loadText(d,raw){
@@ -39,8 +42,7 @@ function showConflict(d,focus=true,message){
     btn('editor-copy',t('另存副本…','Save a copy…'))+(d.path?' '+btn('editor-reload',t('重新打开原文件…','Reload original…')):'');
   if(focus)warning.focus();
 }
-export async function openEditor(p,route,signal){
-  const path=route.p.get('path')??'',isNew=route.p.get('new')==='1',dir=isNew?route.p.get('dir')??'':parentPath(path);
+async function readDraft(p,path,isNew,dir,signal){
   let record={content:'',etag:null};
   if(!isNew){
     try{record=await api(projectPath(p.id)+'/file',{query:{path,preview:true},signal})}
@@ -52,9 +54,15 @@ export async function openEditor(p,route,signal){
   }
   signal.throwIfAborted();
   const name=isNew?'':path.split('/').at(-1);
-  draft={project:p,path:isNew?'':path,dir,name,baseName:name,content:record.content,baseContent:record.content,etag:record.etag,url:location.hash,busy:false};
-  if(record.mode&&record.mode!=='text')draft.preview=record;
-  else loadText(draft,record.content);
+  const url='#editor?'+new URLSearchParams(isNew?{id:p.id,new:'1',dir}:{id:p.id,path});
+  const file={project:p,path:isNew?'':path,dir,name,baseName:name,content:record.content,baseContent:record.content,etag:record.etag,url,busy:false};
+  if(record.mode&&record.mode!=='text')file.preview=record;
+  else loadText(file,record.content);
+  return file;
+}
+export async function openEditor(p,route,signal){
+  const path=route.p.get('path')??'',isNew=route.p.get('new')==='1';
+  draft=await readDraft(p,path,isNew,isNew?route.p.get('dir')??'':parentPath(path),signal);
 }
 function renderPreview(shell,d,focus){
   const previous=focus?null:shell.querySelector('.preview-content pre');
@@ -103,6 +111,16 @@ function renderPreview(shell,d,focus){
 export function renderLiveEditor(shell,focus=true){
   if(!draft)return;
   const d=draft;
+  if(ide.enabled()){
+    ide.render(shell,d,{
+      modified,readDraft,controls,focus,showConflict,renderPreview,
+      update:()=>status(),
+      activate:file=>{draft=file;history.replaceState(null,'',file.url);renderLiveEditor(shell)},
+      save:()=>editorAction('editorsave'),
+      quit:()=>{clearDraft();location.hash='project?'+new URLSearchParams({id:d.project.id,tab:'files',dir:d.dir})}
+    });
+    paint();status();if(d.conflict)showConflict(d,false);return;
+  }
   if(d.preview){renderPreview(shell,d,focus);return}
   shell.innerHTML=renderEditor({projectName:d.project.name,path:childPath(d.project.display_path??d.project.path??d.project.name,d.dir),name:d.name,content:d.content,isNew:!d.path,appearance:controls()});
   if(prefs.lang==='en'){
@@ -163,6 +181,7 @@ export async function editorAction(k,navigate){
     modal({name:t('删除项目文件','Delete project file'),fields:'<p>'+esc(d.path)+'</p>',submit:t('确认删除','Delete file'),onSave:async()=>{
       await api(projectPath(d.project.id)+'/file',{method:'DELETE',query:{path:d.path,etag:d.preview?.revision??d.etag}});
       if(draft!==d)return;
+      if(ide.discardDeleted(d))return;
       clearDraft();navigate('project',{id:d.project.id,tab:'files',dir:d.dir})}});return;
   }
   if(k!=='editorsave')return;
@@ -183,14 +202,15 @@ async function saveEditor(d,name,copy=false){
     const body=copy?{path,content:raw,etag:null}:
       {path:d.path||path,new_path:d.path&&d.path!==path?path:undefined,content:raw,etag:d.etag};
     const result=await api(projectPath(d.project.id)+'/file',{method:'PUT',body});
-    if(draft!==d)return;
+    if(draft!==d&&!ide.contains(d))return;
     d.path=result.path??path;d.etag=result.etag;d.baseContent=content;d.sourceText=raw;d.baseName=name;d.conflict='';
-    if(d.name===submittedName){
-      d.name=name;const field=document.querySelector('[name=editorname]');field.value=name;
-      field.dispatchEvent(new Event('input'));
-    }
-    d.url='#editor?'+new URLSearchParams({id:d.project.id,path:d.path});history.replaceState(null,'',d.url);
+    if(d.name===submittedName)d.name=name;
+    d.url='#editor?'+new URLSearchParams({id:d.project.id,path:d.path});
+    if(draft!==d)return;
+    const nameField=document.querySelector('[name=editorname]');nameField.value=d.name;
+    nameField.dispatchEvent(new Event('input'));history.replaceState(null,'',d.url);
     document.title=name+' · LabCompute';problem('');toast(t('已保存到项目目录','Saved to project'));
+    if(ide.enabled()){ide.saved(d);return}
     const download=document.querySelector('a.editor-sideaction[download]');
     if(download)download.href=endpoint(projectPath(d.project.id)+'/download',{path:d.path});
     else{

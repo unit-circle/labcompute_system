@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from . import assets
 from .core_api import actor, core
 from .downloads import fetch_archive
+from .project_environment import inventory, switch_runtime
 
 router=APIRouter()
 
@@ -26,6 +27,12 @@ class Import(BaseModel):
 
 class Selection(BaseModel):
     package_id: str
+
+
+class RuntimeChange(BaseModel):
+    runtime_id: str
+    previous_id: str
+    previous_fingerprint: str
 
 
 class Label(BaseModel):
@@ -47,6 +54,17 @@ def packages(request:Request,project_id:str|None=None,scope:Literal['shared']|No
     return listing(request,'package',project_id,scope)
 
 
+@router.get('/projects/{project_id}/environment')
+def environment(request: Request, project_id: str):
+    return inventory(core(request), actor(request)['id'], project_id)
+
+
+@router.put('/projects/{project_id}/environment/runtime')
+def change_runtime(request: Request, project_id: str, body: RuntimeChange):
+    return switch_runtime(core(request), actor(request)['id'], project_id, body.runtime_id,
+                          body.previous_id, body.previous_fingerprint)
+
+
 @router.get('/gallery')
 def gallery(request:Request,project_id:str|None=None,scope:Literal['shared']|None=None):
     return listing(request,'image',project_id,scope)
@@ -64,8 +82,12 @@ async def _receive(request,scope,project,kind,filename,source,label,url):
     store,uid=core(request),actor(request)['id']
     root=assets.storage(store)
     with closing(store.connect()) as db:
+        db.execute('BEGIN')
         assets.authorize(db,uid,scope,project)
-        revision=assets.current_selection_revision(db) if kind=='package' and scope=='project' else None
+        revision, runtime = None, None
+        if kind=='package' and scope=='project':
+            revision=assets.current_selection_revision(db)
+            runtime=tuple(db.execute('SELECT runtime_id,runtime_fingerprint FROM projects WHERE id=?',(project,)).fetchone())
     limit=int(os.getenv('LABCOMPUTE_MAX_PACKAGE_BYTES',str(8*1024**3))) if kind=='package' else 16*1024**2
     reserve=int(os.getenv('LABCOMPUTE_DISK_RESERVE_BYTES',str(256*1024**2)))
     headroom=shutil.disk_usage(root).free-reserve
@@ -100,7 +122,7 @@ async def _receive(request,scope,project,kind,filename,source,label,url):
     answer={'package':record,'applied':False,'preparation_error':None}
     if scope=='project':
         try:
-            await run_in_threadpool(assets.apply_package,store,uid,project,record['id'],started_at_revision=revision)
+            await run_in_threadpool(assets.apply_package,store,uid,project,record['id'],started_at_revision=revision,started_runtime=runtime)
             answer['applied']=True
         except assets.SelectionChanged as error:
             answer['preparation_error']=error.detail

@@ -233,9 +233,9 @@ def environment_operation(core,project):
             _building.discard(key)
 
 
-def apply_package(core,uid,project,ident,remove=False,*,started_at_revision=None):
+def apply_package(core,uid,project,ident,remove=False,*,started_at_revision=None,started_runtime=None):
     with environment_operation(core,project):
-        return _apply_package(core,uid,project,ident,remove,started_at_revision)
+        return _apply_package(core,uid,project,ident,remove,started_at_revision,started_runtime)
 
 
 def project_runtime(core, runtime_id, expected):
@@ -248,11 +248,34 @@ def project_runtime(core, runtime_id, expected):
     return runtime
 
 
-def _apply_package(core,uid,project,ident,remove,started_at_revision):
+def prepare_selection(core, project, records, available, runtime):
+    public = all(item['scope'] == 'shared' for item in records)
+    if not records:
+        return None, public
+    # A public environment must never include private distribution dependencies.
+    wheelhouse = [item for item in available if not public or item['scope'] == 'shared']
+    envroot = core.libraries / ('shared' if public else project)
+    key = build_environment(storage(core), envroot, records, wheelhouse, live=bool(core.fs_helper),
+                            build_image=runtime['build_image'] or None, runtime_key=runtime['fingerprint'],
+                            expected_python=runtime['python'], **({'local_python':runtime['executable']} if 'executable' in runtime else {}))
+    return key, public
+
+
+def record_selection(db, project, key, public, runtime):
+    if key:
+        db.execute('INSERT OR REPLACE INTO resolved_environments(project_id,directory,public,runtime_fingerprint) VALUES(?,?,?,?)',
+                   (project, key, int(public), runtime['fingerprint']))
+    else:
+        db.execute('DELETE FROM resolved_environments WHERE project_id=?', (project,))
+
+
+def _apply_package(core,uid,project,ident,remove,started_at_revision,started_runtime):
     with closing(core.connect()) as db:
         available=visible(db,uid,'package',project)
         previous=selected(db,project)
         runtime_id, fingerprint = db.execute('SELECT runtime_id,runtime_fingerprint FROM projects WHERE id=?',(project,)).fetchone()
+        if started_runtime is not None and started_runtime != (runtime_id, fingerprint):
+            raise SelectionChanged()
         archive=next((a for a in available if a['id']==ident),None)
         if not archive:
             raise HTTPException(404,'Archive not found in this project or the shared library.')
@@ -265,14 +288,8 @@ def _apply_package(core,uid,project,ident,remove,started_at_revision):
     else:
         wanted[archive['name']]=archive
     records=list(wanted.values())
-    public=all(a['scope']=='shared' for a in records)
-    # Private wheels must never be included as dependencies of a reusable public environment.
-    wheelhouse=[a for a in available if not public or a['scope']=='shared']
-    envroot=core.libraries/('shared' if public else project)
     runtime = project_runtime(core, runtime_id, fingerprint)
-    key = build_environment(storage(core), envroot, records, wheelhouse, live=bool(core.fs_helper),
-                            build_image=runtime['build_image'] or None, runtime_key=runtime['fingerprint'],
-                            expected_python=runtime['python']) if records else None
+    key, public = prepare_selection(core, project, records, available, runtime)
     with core.transaction() as db:
         authorize(db,uid,'project',project)
         check_transfer_revision(db, project, archive['name'], started_at_revision)
@@ -287,21 +304,24 @@ def _apply_package(core,uid,project,ident,remove,started_at_revision):
         db.execute('INSERT OR REPLACE INTO package_selection_revisions(project_id,name) VALUES(?,?)',(project,archive['name']))
         if key:
             project_runtime(core, runtime_id, runtime['fingerprint'])
-            db.execute('INSERT OR REPLACE INTO resolved_environments(project_id,directory,public,runtime_fingerprint) VALUES(?,?,?,?)',
-                       (project,key,int(public),runtime['fingerprint']))
-        else:
-            db.execute('DELETE FROM resolved_environments WHERE project_id=?',(project,))
+        record_selection(db, project, key, public, runtime)
         env={a['name']:a['version'] for a in records}
         db.execute('UPDATE projects SET env=?,updated=? WHERE id=?',(json.dumps(env),time.time(),project))
     return {'selected':[a['id'] for a in records],'env':env}
 
 
-def runtime_paths(core,uid,project):
+def runtime_paths(core,uid,project,expected_runtime=None):
     with closing(core.connect()) as db:
         authorize(db,uid,'project',project)
-        row=db.execute('SELECT e.*,p.runtime_id FROM resolved_environments e JOIN projects p ON p.id=e.project_id '
-                       'WHERE e.project_id=?',(project,)).fetchone()
+        row=db.execute('SELECT e.*, p.runtime_id,p.runtime_fingerprint AS pin FROM projects p '
+                       'LEFT JOIN resolved_environments e ON p.id=e.project_id WHERE p.id=? AND p.owner=? AND p.ready=1',
+                       (project,uid)).fetchone()
     if not row:
+        raise HTTPException(404,'Project not found.')
+    if expected_runtime and (expected_runtime['runtime_id'] != row['runtime_id'] or
+                             row['pin'] and expected_runtime['runtime_fingerprint'] != row['pin']):
+        raise HTTPException(409,'The project interpreter changed during launch. Retry.')
+    if not row['directory']:
         return []
     if row['runtime_fingerprint']:
         project_runtime(core, row['runtime_id'], row['runtime_fingerprint'])

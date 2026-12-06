@@ -63,6 +63,17 @@ AccountingStoreFlags 可留空，也可按需选择 no_stdio、job_comment、job
 
 Prolog 为受管项目作业在 /run/labcompute-allocations 写入实际已分配设备，Epilog 清理。门户只接受 root 控制、当前作业号及项目 UID 匹配的回执。CPU 和内存从 job_<id> 汇总 cgroup 的 cpu.stat 和 memory.current 读取。CPU 按两次 usage_usec 的增量计算等效核数。GPU 进程通过宿主机 PID 的 cgroup 归属项目。显存、整卡温度/功耗/利用率采自 nvidia-smi 或指定 DCGM Exporter 的 Prometheus 数据。设备分配回执与进程采样分别保留；读不到的数据为 null。MIG/驱动不提供的读数不会推算到项目头上。
 
+### 为项目编辑器发布镜像类型索引
+
+桌面客户端的 Python 补全由服务器上的 Node.js 24 和随版本固定的 Pyright 提供。启用某个 SIF 解释器后，管理员可在 Ubuntu 节点为该版本导出一次静态类型索引。例如，站点解释器 ID 为 `py312-cuda` 时运行：
+
+```sh
+cd /opt/labcompute
+sudo ./venv/bin/python -m labcompute.type_index py312-cuda
+```
+
+命令在已登记的只读镜像内读取 Python 安装目录，将 `.py`、`.pyi` 和 `py.typed` 发布到 `/var/lib/labcompute/type-index`，不导入第三方包。索引记录解释器指纹、SIF 来源、文件标识和 SHA-256，原子发布后以只读方式供门户使用。镜像替换或配置指纹变化后，重新发布该版本的索引。编辑器同时读取当前项目的私有软件覆盖层。没有可匹配的基础索引时，编辑器说明分析范围。实机验收可在两个解释器使用不同 PyTorch 版本的项目里分别输入 `torch.` 核对候选成员。
+
 门户配置变量如下：
 
 | 变量 | 值或用途 |

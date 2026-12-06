@@ -481,9 +481,9 @@ def environment_key(image, chosen, candidates, runtime_key=None):
     return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()
 
 
-def _dev_wheels(wheels, filenames):
+def _dev_wheels(wheels, filenames, executable=None):
     """Delegate compatibility and dependency resolution to pip, without installation."""
-    cmd = [sys.executable, '-I', '-m', 'pip', '--isolated', 'install', '--quiet',
+    cmd = [executable or sys.executable, '-I', '-m', 'pip', '--isolated', 'install', '--quiet',
            '--dry-run', '--ignore-installed', '--no-index', '--only-binary=:all:',
            '--no-cache-dir', '--disable-pip-version-check', '--report=-', '--find-links', str(wheels),
            *[str(wheels / f) for f in filenames]]
@@ -562,11 +562,11 @@ def write_manifest(writer, chosen):
         file.write(raw)
 
 
-def build_environment(root, envroot, chosen, accessible, *, live, build_image=None, runtime_key=None, expected_python=''):
+def build_environment(root, envroot, chosen, accessible, *, live, build_image=None, runtime_key=None, expected_python='', local_python=None):
     image = os.getenv('LABCOMPUTE_BUILD_IMAGE', '') if build_image is None else build_image
     if expected_python:
         version = tuple(int(part) for part in expected_python.split('.'))
-        if not image and sys.version_info[:len(version)] != version:
+        if not image and not local_python and sys.version_info[:len(version)] != version:
             raise HTTPException(503, 'The local Python version differs from the project interpreter profile.')
     if (live or image) and not re.fullmatch(r'[A-Za-z0-9._/:-]+@sha256:[a-f0-9]{64}', image):
         raise HTTPException(503, 'Configure a local, digest-pinned Python build image matching the compute image.')
@@ -617,7 +617,7 @@ def build_environment(root, envroot, chosen, accessible, *, live, build_image=No
                         cmd = _container_command(image, wheels, filenames, build_cap, container, expected_python)
                         _run(cmd, wheels, lambda pipe: _extract(pipe, writer), container)
                     else:
-                        _wheel_tree(_dev_wheels(wheels, filenames), writer)
+                        _wheel_tree(_dev_wheels(wheels, filenames, local_python), writer)
                 write_manifest(writer, chosen)
                 finalize_permissions(stage, public, expected_gid)
                 stage.rename(target)

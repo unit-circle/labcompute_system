@@ -1,0 +1,53 @@
+# LabCompute 桌面客户端与 Ubuntu 试装
+
+Windows 上双击 `LabCompute-Setup-x64.exe`。安装完成后，双击桌面的「LabCompute 工作台」，使用实验室服务器上的平台账号登录。登录页、工作区和 Monaco 编辑器随客户端安装。项目文件、Python 环境、GPU 和任务都来自当前连接的服务器。
+
+通过 SSH 接入时，桌面端读取当前 Windows 账号的 `%LOCALAPPDATA%\LabCompute\Desktop\ssh-workspace.json`。配置包含服务器的 `label`、`host`、SSH 登录名 `user` 和端口 `port`，以及转发端口 `localPort`、`remotePort`、已有 SSH 身份文件路径 `identityFile` 和 SSH 配置文件路径 `configFile`。使用前应在已有 SSH 连接工具中核对服务器指纹并完成公钥授权。打开工作台时会建立专用 SSH 通道，窗口标题显示目标服务器。使用已有 HTTPS 门户的电脑也可以在连接页输入服务地址。
+
+在「我的项目」进入项目，「环境与软件包」可以切换服务器上的 Python 解释器并筛选已安装的包。代码文件在编辑器打开。「训练与日志」用于提交项目脚本，计算资源页显示服务器驱动、CUDA 信息及项目的 PyTorch 构建信息。
+
+## 个人 AI 行内补全
+
+安装向导支持选择当前 Windows 账号可写的程序目录。新电脑首次启动会尝试连接 `https://labcompute.cc.cd/`，也可以填写管理员提供的其他 HTTPS 地址。已保存的连接仍然优先。首次用成员账号登录时可以配置个人 AI Key，点「跳过，进入工作区」即可继续使用。
+
+登录后打开桌面菜单「工作区 → 个人 AI 补全」，或点击编辑器底部的 AI 状态。选择厂商，填写自己账号可用的模型 ID 和 API Key，然后勾选开启并保存。灰色建议出现后，按 Tab 接受，按 Esc 关闭。关闭 AI 后仍可使用项目的 Python 语义补全与定义跳转。
+
+| 厂商 | 桌面端请求的官方地址 |
+| --- | --- |
+| DeepSeek | `https://api.deepseek.com/beta/completions` |
+| OpenAI | `https://api.openai.com/v1/responses` |
+| Anthropic | `https://api.anthropic.com/v1/messages` |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4/chat/completions` |
+| Z.AI 国际站 | `https://api.z.ai/api/paas/v4/chat/completions` |
+
+首次使用默认关闭。启用后，Windows 客户端直接向选定厂商发送当前语言、光标前最多 3,000 个字符和后最多 1,000 个字符，使用该 API 账号的额度。密钥使用 Windows DPAPI 加密，分别绑定服务器、LabCompute 登录账号和厂商。选择相应厂商并勾选「移除此厂商已保存的密钥」即可清除。厂商的模型可用性和账户额度由个人 API 账号决定。
+
+## 在独立目录试装后台
+
+`LabCompute-Server-Test.tar.gz` 供 Ubuntu 测试。先使用普通测试账号，将压缩包放在一个新建的目录中。下列命令从该目录运行。需要 Python 3.10+、支持 venv 的 Python 安装、Node.js 24+ 和可访问的 Python 依赖源。Monaco 的浏览器资源与 Pyright 的 JavaScript 运行库已经随包提供。
+
+```bash
+tar -xzf LabCompute-Server-Test.tar.gz
+cd labcompute-server
+sha256sum -c SERVER-FILES.sha256 --quiet
+node -e 'if (Number(process.versions.node.split(".")[0]) < 24) process.exit(1)'
+python3 -m venv ../test-venv
+../test-venv/bin/python -m pip install -r requirements.txt
+../test-venv/bin/python -m labcompute --data "$(cd .. && pwd)/test-data" serve --local-setup --port 18748
+```
+
+保持服务运行，在服务器另一个终端用 `curl --fail http://127.0.0.1:18748/api/health` 检查状态。服务绑定本机回环地址。Windows 测试电脑可以通过已有 SSH 主机别名转发端口。将命令中的 `lab-test` 换成实际别名。
+
+```powershell
+ssh -N -L 127.0.0.1:18749:127.0.0.1:18748 lab-test
+```
+
+保持转发连接，在 Windows 客户端输入 `http://127.0.0.1:18749/`。首次可建立测试群主、创建成员账号和项目，核对编辑器、Python 选择及软件包清单。开发模式读取服务器上的本地解释器。要在目标机运行 GPU 任务和 Jupyter，还须配置项目运行身份、Slurm、GPU 绑定与受管解释器镜像。
+
+## 正式部署与实机验收
+
+正式部署沿用 [门户部署说明](../deploy/portal/README.md)、[项目身份和目录权限](../deploy/core/README.md) 和 [计算服务配置](../deploy/compute/README.md)。其中 Git 安装脚本使用审核过的 Git 提交；压缩包解压后的目录用于独立试跑。Ubuntu 目标服务器的三卡分配、账号间目录隔离和资源回收需要根据 [实机验收项](../docs/verification.md) 现场验证。
+
+## 重新打包
+
+从准备好的源码仓库构建 IDE 资源后，运行 `python desktop/package-server.py`。默认产物为 `.build/release/LabCompute-Server-Test.tar.gz`，可使用 `--output` 指定文件。打包器逐项校验归档内容，并在完成后打印文件数、大小与 SHA-256。

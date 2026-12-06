@@ -9,10 +9,11 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import assets, assets_api, compute_api, core_api, ops
+from . import assets, assets_api, compute_api, core_api, intelligence, ops
 from .core import Core
 from .backup import workspace_lock, writer_lock
 from .web_assets import COMMON, DEMO
@@ -91,7 +92,7 @@ def create_app(root=None,*,production=None,local_setup=None):
             app.state.compute.clean_projects(ids)
             assets.purge_projects(store,ids)
         store.after_delete_projects=cleanup
-    for router in [core_api.router,assets_api.router,compute_api.router,ops.router]:
+    for router in [core_api.router,assets_api.router,compute_api.router,ops.router,intelligence.router]:
         app.include_router(router,prefix='/api')
     hosts=['localhost','127.0.0.1','[::1]']
     if origin:
@@ -167,6 +168,9 @@ def create_app(root=None,*,production=None,local_setup=None):
                 raise HTTPException(404)
             return FileResponse(WEB/asset)
 
+    for url, asset_dir in [('/package-icons', WEB/'desktop'/'brands'), ('/ide-assets', WEB/'desktop'/'ide'/'dist')]:
+        if asset_dir.is_dir():
+            app.mount(url, StaticFiles(directory=asset_dir), name=url.strip('/'))
     frontend_assets=COMMON | {p.name for p in WEB.glob('live*') if p.suffix in ('.js','.css','.html')}
     @app.get('/{asset}')
     def static_asset(asset:str):

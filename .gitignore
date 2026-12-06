@@ -12,3 +12,5 @@ __pycache__/
 *.token
 .labcompute/
 node_modules/
+.build/
+desktop/ide/dist/

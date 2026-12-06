@@ -614,6 +614,7 @@ class Core:
             if status == "ok":
                 # Legacy projects lack a stored version. Only show today's version after matching the binding.
                 project["runtime_python"] = runtime["python"]
+                project["runtime_label"] = runtime["label"]
         return project | {"runtime_status": status}
 
     def project_dir(self, actor_id: str, project_id: str) -> Path:
@@ -650,7 +651,7 @@ class Core:
             except RuntimeConfigError as error:
                 raise CoreError(503, str(error)) from error
             # An unconfigured legacy default must still work when Slurm is enabled later.
-            fingerprint = interpreter["fingerprint"] if interpreter["image"] else ""
+            fingerprint = interpreter["fingerprint"] if interpreter["image"] or runtime_id != "default" else ""
             selected_python = interpreter["python"] if fingerprint else ""
             if pending and (pending["runtime_id"] != runtime_id or pending["runtime_fingerprint"] not in ("", fingerprint)):
                 raise CoreError(409, "Retry provisioning with the original interpreter profile")

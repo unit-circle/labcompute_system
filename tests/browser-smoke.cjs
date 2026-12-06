@@ -15,7 +15,7 @@ const {setTimeout:delay} = require('node:timers/promises');
 const checkout = path.resolve(__dirname, '..');
 const newPassword = () => crypto.randomBytes(24).toString('base64url');
 
-async function startPortal(data) {
+async function startPortal(data, discoverLocalInterpreters) {
   const runtimeConfig=path.join(data,'browser-runtime-catalog.json');
   // Isolate the disposable server even on a workstation with a production site catalog.
   await fs.writeFile(runtimeConfig,'{}',{flag:'wx'});
@@ -33,7 +33,7 @@ async function startPortal(data) {
   ].join('\n');
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('LABCOMPUTE_')));
   env.PYTHONDONTWRITEBYTECODE = '1';
-  env.LABCOMPUTE_COMPUTE_CONFIG = runtimeConfig;
+  if (!discoverLocalInterpreters) env.LABCOMPUTE_COMPUTE_CONFIG = runtimeConfig;
   const python = process.env.LABCOMPUTE_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const proc = spawn(python, ['-c',launcher,data], {cwd:checkout, env, windowsHide:true, stdio:['ignore','pipe','inherit']});
   const exited = new Promise(resolve => {
@@ -209,12 +209,12 @@ async function exercise(browser,base,server) {
   } finally {await Promise.all([context.close(),memberContext.close()])}
 }
 
-async function withPortalBrowser(scenario){
+async function withPortalBrowser(scenario, {discoverLocalInterpreters=false}={}){
   const parent = await fs.realpath(process.env.LABCOMPUTE_TEST_TMP || os.tmpdir());
   const data = await fs.mkdtemp(path.join(parent,'labcompute-browser-'));
   let server,browser;
   try {
-    server = await startPortal(data);
+    server = await startPortal(data, discoverLocalInterpreters);
     browser = await chromium.launch({
       headless:true,executablePath:process.env.LABCOMPUTE_BROWSER_EXECUTABLE || undefined
     });

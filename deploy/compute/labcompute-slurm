@@ -228,6 +228,9 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
             sbatch.append("--gres=gpu:"+str(gpus))
     cmd=["/usr/bin/srun","--ntasks=1",str(executable),"exec","--containall","--cleanenv","--no-home",
          "--no-mount","hostfs,bind-paths,cwd","--pwd","/workspace",*mounts]
+    # Keep user-level simulation caches beside project data across batch and notebook sessions.
+    cmd+=["--env","XDG_CACHE_HOME=/workspace/.cache","--env","TORCH_HOME=/workspace/.cache/torch",
+          "--env","HF_HOME=/workspace/.cache/huggingface"]
     if env_dirs:
         cmd+=["--env","PYTHONPATH="+":".join(env_dirs)]
     if gpus:cmd+=["--nv"]

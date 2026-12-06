@@ -1,0 +1,15 @@
+{
+  "name": "labcompute-ide",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "pyright": "1.1.414"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "monaco-editor": "0.58.0"
+  }
+}

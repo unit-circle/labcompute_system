@@ -63,6 +63,10 @@ async function exercise(browser,base) {
     const cpu=await project('Geometry CPU'), gpu=await project('Assembly GPU');
     let sample=snapshot(cpu,gpu);
     await page.route(base+'/api/compute',route=>route.fulfill({json:sample}));
+    await page.route(base+'/api/compute/software',route=>route.fulfill({json:{
+      driver_version:'580.82',cuda_driver_max:'13.0',cuda_toolkit:'12.8',sampled_at:Date.now()/1000}}));
+    await page.route(base+'/api/projects/'+gpu.id+'/environment',route=>route.fulfill({json:{
+      torch_build:{status:'cuda',version:'2.6.0+cu124',cuda:'12.4'}}}));
     await resources.click();
     const monitor=page.locator('[data-resource-monitor]');
     const card=monitor.locator('[data-device="'+cardID+'"]');
@@ -74,6 +78,10 @@ async function exercise(browser,base) {
     const waitText=(el,text)=>el.getByText(text,{exact:false}).first().waitFor();
     const includes=async(el,...parts)=>{const content=await el.innerText();for(const p of parts)assert.ok(content.includes(p),JSON.stringify(p)+' missing from '+JSON.stringify(content))};
     await deviceProject.waitFor();
+    await page.getByLabel('查看项目环境').selectOption(gpu.id);
+    const software=monitor.locator('[data-monitor-key="gpu-software"]');
+    await software.getByText('CUDA 12.4',{exact:true}).waitFor();
+    await includes(software,'580.82','13.0','12.8','2.6.0+cu124');
     await includes(cpuCard,cpu.name,owner,'3.25','6 GiB');
     await includes(gpuCard,gpu.name,owner,'1.25','2 GiB');
     await includes(cpuRow,'仅 CPU');

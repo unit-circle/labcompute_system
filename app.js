@@ -1,3 +1,4 @@
+import {packageMark} from './package-marks.js';
 import {prefs,applyAppearance,appearanceControls,paintControls} from './appearance.js';
 import {localize,observeLanguage,translate} from './language.js';
 import {prepareImage,storeImage,removeImage,hydrateImages,referencedAssets} from './covers.js';
@@ -81,7 +82,7 @@ function packCards(){
   const ids=new Set(matches.map(a=>a.packageId));
   const list=catalog().filter(p=>ids.has(p.id)||(p.name+p.category+translate(p.category)).toLowerCase().includes(term));
   if(!list.length)return '<div class="empty">没有匹配的软件包</div>';
-  return '<div class="packs">'+list.map(p=>'<button class="pack" data-act="'+(p.versions.length?'install':'importpackage')+'" data-id="'+esc(p.id)+'"><span class="packicon '+esc(p.color)+'">'+esc(p.symbol)+'</span><span><strong>'+literal(p.name)+'</strong><small>'+esc(p.versions.length?p.category+' · '+p.versions.length+' 个版本':'尚未入库 · 添加软件包')+'</small></span>'+ic(p.versions.length?'chev':'plus')+'</button>').join('')+'</div>';
+  return '<div class="packs">'+list.map(p=>'<button class="pack" data-act="'+(p.versions.length?'install':'importpackage')+'" data-id="'+esc(p.id)+'">'+packageMark(p.id)+'<span><strong>'+literal(p.name)+'</strong><small>'+esc(p.versions.length?p.category+' · '+p.versions.length+' 个版本':'尚未入库 · 添加软件包')+'</small></span>'+ic(p.versions.length?'chev':'plus')+'</button>').join('')+'</div>';
 }
 function fileSize(bytes){return new Intl.NumberFormat(prefs.lang==='en'?'en':'zh-CN',{style:'unit',unit:bytes>=1048576?'megabyte':bytes>=1024?'kilobyte':'byte',maximumFractionDigits:1}).format(bytes/(bytes>=1048576?1048576:bytes>=1024?1024:1))}
 function importHistory(){

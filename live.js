@@ -14,6 +14,8 @@ function acceptSession(result){
   user=result.user;
   detectedGpuPreferences=result.capabilities?.detected_gpu_preferences===true;
   sessionEnded=false;
+  if(!user.must_change_password && navigator.userAgent.includes('LabComputeDesktop'))
+    window.chrome?.webview?.postMessage({type:'ai-onboarding',account:user.id});
 }
 const views={
   home:['我的工作区','My workspace','⌂'],projects:['我的项目','My projects','▱'],resources:['计算资源','Compute resources','▦'],
@@ -145,7 +147,7 @@ async function loadRoute(quiet=false){
       if(!projectId)throw Error(t('缺少项目编号。','Missing project ID.'));
       c.project=await api(projectPath(projectId),{signal});
     }
-    if(['home','projects','gallery','packages','project'].includes(route.view))c.projects=(await api('/projects',{signal})).projects;
+    if(['home','projects','gallery','packages','project','resources'].includes(route.view))c.projects=(await api('/projects',{signal})).projects;
     if(run!==serial)return;
     if(route.view==='editor'){
       await openEditor(c.project,route,signal);if(run!==serial)return;
@@ -264,6 +266,7 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',e=>{
   const k=e.target.dataset.change;
+  if(k==='gpu-project')navigate('resources',{gpu:ctx.route.p.get('gpu')||'',target:e.target.value});
   if(k==='catalog-target'||k==='gallery-target')navigate(k==='catalog-target'?'packages':'gallery',e.target.value?{target:e.target.value}:{});
 });
 document.addEventListener('submit',async e=>{

@@ -35,3 +35,7 @@ dialog[data-kind=drawer]{position:fixed;inset:auto 22px 20px auto;width:min(650p
 .machine{width:100%;text-align:left}.machine>.icon{margin-left:auto;font-size:10px;color:#839186}.machine:hover{background:#27302a;border-color:#50634d}
 @media(max-width:850px){.sidebar{visibility:hidden}.menu-open .sidebar{visibility:visible}}
 dialog[data-kind=drawer]::backdrop{background:#080d0f65;backdrop-filter:blur(1px)}
+.pkg-mark.package-brand,.pkg-mark.package-initials{display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;flex:0 0 44px;border-radius:10px}
+.pkg-mark.package-brand{background:#f5f6f3;border:1px solid #c7cfc6}
+.package-brand img{display:block;max-width:32px;max-height:32px;object-fit:contain}
+.package-initials{font:800 17px/1 var(--mono);background:var(--surface);color:var(--accent)}

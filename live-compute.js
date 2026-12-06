@@ -216,6 +216,41 @@ function projectMetrics(projects,user,usage){
       resourceLines(workloads,procs,usage)+'</article>';
   }).join('')+'</div>';
 }
+function torchBuildLabel(build){
+  if(build?.status==='cuda'&&build.cuda)return 'CUDA '+esc(build.cuda);
+  if(build?.status==='cpu')return t('仅 CPU','CPU only');
+  if(build?.status==='no_cuda')return t('无 CUDA 支持','Non-CUDA build');
+  if(build?.status==='rocm')return 'ROCm';
+  return t('未能确认','Unverified');
+}
+function softwarePanel(context){
+  const {nodeSoftware:node,torchBuild:build,softwareProject:project}=context;
+  const version=v=>v?esc(v):'<span class="usage-muted">'+t('未检测到','Not detected')+'</span>';
+  const picker=!context.project&&context.projects.length?field(t('查看项目环境','Inspect project environment'),select('gpu_project',
+    [['',t('选择我的项目','Select my project')],...context.projects.map(p=>[p.id,p.name])],project?.id??'','data-change="gpu-project"')):'';
+  return '<section class="live-card gpu-software" data-monitor-key="gpu-software"><div class="sectionhead"><h2>'+t('驱动与 CUDA','Driver & CUDA')+'</h2></div>'+
+    '<dl class="live-facts driver-facts">'+
+    fact(t('NVIDIA 驱动','NVIDIA driver'),version(node?.driver_version))+
+    fact(t('驱动支持的最高 CUDA 版本','Maximum CUDA supported by driver'),version(node?.cuda_driver_max))+
+    fact(t('节点 CUDA Toolkit（nvcc）','Node CUDA Toolkit (nvcc)'),version(node?.cuda_toolkit))+'</dl>'+
+    (picker||project?'<div class="project-build">'+picker+(project?'<dl class="live-facts">'+
+      fact(t('项目 PyTorch 构建版本','Project PyTorch build'),version(build?.version))+
+      fact(t('PyTorch 编译使用的 CUDA','CUDA used to build PyTorch'),torchBuildLabel(build))+'</dl>':'')+'</div>':'')+'</section>';
+}
+async function readSoftware(context){
+  const requested=context.route.p.get('target');
+  const project=context.project??context.projects.find(p=>p.id===requested);
+  const options={signal:context.signal};
+  const [node,inventory]=await Promise.all([
+    api('/compute/software',options).catch(()=>null),
+    project?api(projectPath(project.id)+'/environment',options).catch(()=>null):null
+  ]);
+  context.signal.throwIfAborted();
+  context.softwareProject=project;
+  context.nodeSoftware=node;
+  context.torchBuild=inventory?.torch_build;
+  context.softwareReadAt=Date.now();
+}
 function renderResources(context,sample){
   const {user,project,route}=context,usage=buildUsage(sample);
   const projects=(sample.projects??[]).filter(p=>!project||p.project_id===project.id);
@@ -225,12 +260,13 @@ function renderResources(context,sample){
   const header=project?'<div class="sectionhead"><h2>'+t('项目资源','Project resources')+'</h2>'+button+'</div><p class="subtle">'+stamp+'</p>':title(t('计算资源','Compute resources'),stamp,button);
   return '<section data-resource-monitor>'+header+'<div data-monitor-key="poll-error" class="usage-refresh-error" role="status"></div>'+
     ((sample.errors??[]).length?'<details class="source-errors" data-monitor-key="sources"><summary>'+t('采集状态','Collection status')+' · '+sample.errors.length+'</summary>'+sample.errors.map(e=>'<p>'+esc(metricMessage(e))+'</p>').join('')+'</details>':'')+
-    (project?'':gpuCards(sample,user,route.p.get('gpu'),usage))+
+    (project?'':gpuCards(sample,user,route.p.get('gpu'),usage))+softwarePanel(context)+
     '<section class="live-section usage-section" data-monitor-key="usage"><div class="sectionhead"><h2>'+t('项目资源占用','Project resource usage')+'</h2></div>'+
     projectMetrics(projects,user,usage)+(workloads.length?'<h3>'+t('任务明细','Workload details')+'</h3>':'')+workloadsTable(workloads,user,usage)+'</section></section>';
 }
 export async function resourceView(c){
-  return renderResources(c,await api('/compute',{signal:c.signal}));
+  const [sample]=await Promise.all([api('/compute',{signal:c.signal}),readSoftware(c)]);
+  return renderResources(c,sample);
 }
 function resourceKey(node){
   if(node.nodeType!==1)return '';
@@ -273,7 +309,8 @@ export async function refreshResources(c){
   if(refreshes.has(root))return refreshes.get(root);
   const task=(async ()=>{
     try{
-      const sample=await api('/compute',{signal:c.signal});
+      const [sample]=await Promise.all([api('/compute',{signal:c.signal}),
+        Date.now()-c.softwareReadAt>=60000?readSoftware(c):null]);
       if(!root.isConnected||c.signal.aborted)return;
       const view=document.createElement('template');view.innerHTML=renderResources(c,sample);
       const focused=document.activeElement,hadFocus=root.contains(focused),x=window.scrollX,y=window.scrollY;

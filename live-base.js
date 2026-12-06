@@ -20,6 +20,11 @@ const messages={
   "This account is outside your management scope": "此账号不在你的管理范围内。",
   "Only the workspace owner can assign administrators": "只有群主可以任免管理员。",
   "Project name already exists": "项目名已存在。",
+  "Another session changed the Python interpreter. Reload and retry.": "另一个会话已切换解释器，请刷新后重试。",
+  "The project environment changed. Reload and retry.": "项目环境已更改，请刷新后重试。",
+  "Choose an interpreter from the server catalog.": "请选择服务器上可用的 Python 解释器。",
+  "The server interpreter configuration is unavailable.": "服务器暂时无法读取解释器配置。",
+  "The project interpreter changed during launch. Retry.": "启动期间项目解释器已更改，请重新提交。",
   "Project not found": "项目不存在或当前账号无权访问。",
   "Name already exists": "当前目录下已存在该名称。",
   "File already exists": "当前目录下已存在同名文件。",
@@ -76,7 +81,7 @@ export async function runtimeCatalog(signal){
     return {default:'default',runtimes:[{id:'default'}]};
   }
 }
-export const runtimeLabel=r=>r.python?('Python '+r.python+(r.id==='default'?'':' · '+r.id)):r.id==='default'?t('默认 Python','Default Python'):(r.label||r.id);
+export const runtimeLabel=r=>r.python?(r.label||('Python '+r.python+(r.id==='default'||r.id?.startsWith('local-')?'':' · '+r.id))):r.id==='default'?t('默认 Python','Default Python'):(r.label||r.id);
 export const projectPath = id=>'/projects/'+encodeURIComponent(id);
 export const hashLink=(view,params={})=>'#'+view+(Object.keys(params).length?'?'+new URLSearchParams(params):'');
 export const roleName=role=>({owner:t('群主','Owner'),admin:t('管理员','Administrator'),member:t('成员','Member')})[role]??role;

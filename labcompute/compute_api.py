@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from .core_api import actor
 from .compute_backends import ComputeUnavailable, ServiceReply
 from .compute_service import Compute
+from .gpu_software import NodeSoftware
 
 router=APIRouter()
 
@@ -43,6 +44,7 @@ class Ticket(BaseModel):
 def install_compute(app):
     service=Compute(app.state.core)
     app.state.compute=service
+    app.state.gpu_software=NodeSoftware()
     app.state.core.before_disable=service.stop_account
 
     async def unavailable(request,exc):
@@ -64,6 +66,12 @@ def launch_key(value):
 @router.get("/compute")
 def dashboard(request: Request):
     return svc(request).dashboard(actor(request))
+
+
+@router.get("/compute/software")
+def gpu_software(request:Request):
+    actor(request)
+    return request.app.state.gpu_software.snapshot()
 
 
 @router.get("/compute/history")

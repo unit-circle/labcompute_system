@@ -118,6 +118,9 @@ def _catalog(production):
         if not PROFILE_ID.fullmatch(ident) or ident == "default" or not isinstance(spec, dict) or set(spec) != {"python", "image", "build_image"}:
             raise RuntimeConfigError("Invalid named interpreter profile")
         catalog[ident] = _profile(ident, spec["python"], spec["image"], spec["build_image"], production)
+    if not production and not cfg and not os.getenv("LABCOMPUTE_COMPUTE_CONFIG"):
+        from .local_interpreters import local_profiles
+        catalog.update(local_profiles())
     return catalog
 
 
@@ -133,3 +136,13 @@ def resolve_runtime(runtime_id, *, production=None):
 def public_runtimes(*, production=None):
     values = _catalog(production).values()
     return {"runtimes": [{k: item[k] for k in ("id", "python", "label")} for item in values], "default": "default"}
+
+
+def apptainer_executable(production):
+    value = _configuration(production).get('apptainer', '/usr/bin/apptainer')
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        raise RuntimeConfigError('Invalid Apptainer executable')
+    path = Path(value).resolve(strict=True)
+    if production:
+        _trusted_file(path)
+    return str(path)

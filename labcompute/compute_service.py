@@ -37,9 +37,9 @@ def settings_spec():
         ("gpus","LABCOMPUTE_MAX_GPUS",1), ("time_minutes","LABCOMPUTE_MAX_MINUTES",1440))}
 
 
-def integrate_paths(core, owner, project_id):
+def integrate_paths(core, owner, project_id, binding=None):
     from .assets import runtime_paths
-    return [str(path) for path in runtime_paths(core, owner, project_id)]
+    return [str(path) for path in runtime_paths(core, owner, project_id, expected_runtime=binding)]
 
 
 class Compute:
@@ -229,7 +229,8 @@ class Compute:
                     deny(404,"Project script unavailable")
                 if not actual.is_relative_to(directory.resolve()) or not actual.is_file():
                     deny(404,"Project script unavailable")
-            options=self.paths(self.core,owner,project_id)
+            options=(self.paths(self.core,owner,project_id,binding) if self.paths is integrate_paths
+                     else self.paths(self.core,owner,project_id))
             now=instant(); id=uuid.uuid4().hex
             record={"id":id,"kind":kind,"owner":owner,"project_id":project_id,"project_name":project["name"],
                     "runtime_user":uid,"state":"SUBMITTING","directory":str(directory),"env":json.dumps(options),

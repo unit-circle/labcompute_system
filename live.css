@@ -17,6 +17,9 @@ a.btn.primary:hover{background:var(--primary-hover);color:var(--btn-ink)}
 .live-section,.live-sectionhead,.live-admin-grid,.stage main>.live-card+.live-card{margin-top:20px}
 .live-row,.live-entry{overflow-wrap:anywhere}
 .live-list{display:grid;gap:8px}.live-row{display:flex;gap:14px;padding:16px;align-items:center}
+.installed-packages{margin:12px 0 24px;max-height:23rem;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable}
+.installed-packages .live-row{padding:8px 14px;min-height:44px}
+.installed-packages .live-row[hidden]{display:none}
 .row-major{min-width:0;flex:1}.row-major strong,.live-entry>strong{display:block;font-size:18px;font-weight:800}
 .row-major small,.live-entry>small,.live-card p,.subtle,.live-hint{display:block;color:var(--soft);font-size:15px;font-weight:650;line-height:1.6}
 .live-list .actions,.live-card .actions,.sectionhead .actions{flex-wrap:wrap}
@@ -122,3 +125,10 @@ a.btn.primary:hover{background:var(--primary-hover);color:var(--btn-ink)}
 .workload-table th:last-child{min-width:235px}.workload-table td b{color:var(--resource-ink)}.usage-refresh-error:empty{display:none}.usage-refresh-error:not(:empty){border-inline-start:3px solid var(--warn);padding:10px 14px;font-weight:720;margin-bottom:12px;background:var(--panel)}
 @media(max-width:630px){[data-resource-monitor] .gpu-card{padding:15px}.usage-lines>div{grid-template-columns:minmax(56px,max-content) minmax(0,1fr)}.workload-table{max-width:100%;overflow-x:auto}}
 .usage-vram-label{margin-top:12px;color:var(--soft);font:750 14px/1.4 var(--font)}
+.gpu-software{margin:18px 0}
+.gpu-software h2{margin:0}
+.gpu-software .driver-facts,.project-build .live-facts{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:16px}
+.gpu-software dt{font:750 16px/1.45 var(--font)}
+.gpu-software dd{font:800 21px/1.5 var(--mono);color:var(--resource-ink);overflow-wrap:anywhere}
+.gpu-software .project-build{border-top:1px solid var(--line);padding-top:12px}
+.project-build .field{max-width:32rem}

@@ -1,0 +1,23 @@
+name: Ubuntu project isolation
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  filesystem:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare disposable test environment
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y acl python3-venv
+          sudo python3 -m venv /opt/labcompute-test-venv
+          sudo /opt/labcompute-test-venv/bin/python -m pip install --only-binary=:all: -r requirements.txt
+      - name: Verify Linux project identities and file access
+        run: |
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT env \
+            LABCOMPUTE_DISPOSABLE_UID_SMOKE=create-and-remove-test-system-users \
+            PYTHONDONTWRITEBYTECODE=1 /opt/labcompute-test-venv/bin/python tests/ubuntu_project_ids.py

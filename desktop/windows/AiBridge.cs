@@ -1,0 +1,103 @@
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+namespace LabCompute.Desktop {
+    sealed partial class Workspace {
+        readonly JavaScriptSerializer codec=new JavaScriptSerializer();
+        readonly HttpClient accountsClient=new HttpClient(new HttpClientHandler{UseCookies=false,AllowAutoRedirect=false}){Timeout=TimeSpan.FromSeconds(5)};
+        CancellationTokenSource pendingAi;
+        string pendingId;
+        DateTime lastCompletion=DateTime.MinValue;
+        bool inspectingSettings;
+        void CancelAi(){if(pendingAi!=null)pendingAi.Cancel();}
+        async Task<string> Account(Uri origin){
+            if(origin==null || !view.Visible || view.CoreWebView2==null)return null;
+            var identity=new Uri(origin,"api/auth/me");
+            var cookies=await view.CoreWebView2.CookieManager.GetCookiesAsync(identity.AbsoluteUri);
+            var session=Array.Find(new List<CoreWebView2Cookie>(cookies).ToArray(),c=>c.Name=="labcompute_session");
+            if(session==null || String.IsNullOrEmpty(session.Value))return null;
+            using(var req=new HttpRequestMessage(HttpMethod.Get,identity)){
+                req.Headers.Add("Cookie","labcompute_session="+session.Value);
+                using(var res=await accountsClient.SendAsync(req)){
+                    if(!res.IsSuccessStatusCode || server!=origin)return null;
+                    object result=codec.DeserializeObject(await res.Content.ReadAsStringAsync());
+                    object user=Completion.Field(result,"user");
+                    if(Object.Equals(Completion.Field(user,"must_change_password"),true))return null;
+                    return Completion.Field(user,"id") as string;
+                }
+            }
+        }
+        async Task EditAi(string expectedMember=null){
+            if(inspectingSettings)return;
+            inspectingSettings=true;
+            bool introduction=expectedMember!=null;
+            try{
+                Uri origin=server;string member=await Account(origin);
+                if(introduction && (member!=expectedMember || closing))return;
+                if(member==null){MessageBox.Show(this,"请先登录 LabCompute 账号。","个人 AI 补全");return;}
+                var config=new PersonalAi(storage,origin,member);
+                if(introduction && !config.NeedsIntroduction)return;
+                bool english=(await view.CoreWebView2.ExecuteScriptAsync("document.documentElement.lang.startsWith('en')"))=="true";
+                if(closing || server!=origin || !view.Visible)return;
+                using(var form=new AiSettings(config,member,ssh==null?origin.Authority:ssh.Name,english,introduction)){
+                    if(form.ShowDialog(this)==DialogResult.OK){
+                        CancelAi();if(!closing && view.CoreWebView2!=null)view.CoreWebView2.PostWebMessageAsJson(codec.Serialize(new{type="ai-changed"}));
+                    } else if(introduction && !closing)config.DismissIntroduction();
+                }
+            }catch(Exception){if(!introduction && !closing)MessageBox.Show(this,"无法读取此账号的本地 AI 设置，请检查连接后重试。","LabCompute");}
+            finally{inspectingSettings=false;}
+        }
+        async void AiMessage(object sender,CoreWebView2WebMessageReceivedEventArgs e){
+            Uri from;Uri origin=server;
+            if(origin==null || !Uri.TryCreate(e.Source,UriKind.Absolute,out from) || !view.Visible ||
+                !String.Equals(origin.GetLeftPart(UriPartial.Authority),from.GetLeftPart(UriPartial.Authority),StringComparison.OrdinalIgnoreCase)
+                || from.AbsolutePath!="/")return;
+            string type=null,id=null;
+            CancellationTokenSource job=null;
+            Action<object> reply=value=>{if(!IsDisposed&&view.Visible&&server==origin&&view.CoreWebView2!=null)view.CoreWebView2.PostWebMessageAsJson(codec.Serialize(value));};
+            try{
+                string payload=e.WebMessageAsJson;if(payload.Length>32000)return;
+                var msg=codec.DeserializeObject(payload);
+                type=Completion.Field(msg,"type") as string;id=Completion.Field(msg,"id") as string;
+                if(type=="ai-settings"){await EditAi();return;}
+                if(type=="ai-onboarding"){
+                    var claimed=Completion.Field(msg,"account") as string;
+                    if(!String.IsNullOrEmpty(claimed))await EditAi(claimed);
+                    return;
+                }
+                if(String.IsNullOrEmpty(id)||id.Length>120)return;
+                if(type=="ai-cancel"){if(id==pendingId)CancelAi();return;}
+                if(type!="ai-complete" && type!="ai-status")return;
+                if(type=="ai-complete"){
+                    CancelAi();job=new CancellationTokenSource(TimeSpan.FromSeconds(22));pendingAi=job;pendingId=id;
+                }
+                string member=await Account(origin);
+                PersonalAi config=member==null?null:new PersonalAi(storage,origin,member);
+                var settings=config==null?new AiPreferences():config.Read();
+                if(type=="ai-status"){reply(new{type="ai-status",id=id,enabled=settings.Enabled,account=member});return;}
+                job.Token.ThrowIfCancellationRequested();
+                string memberClaim=Completion.Field(msg,"account") as string;
+                if(!settings.Enabled || member==null || memberClaim!=member){reply(new{type="ai-result",id=id,text=""});return;}
+                string prefix=Completion.Field(msg,"prefix") as string,suffix=Completion.Field(msg,"suffix") as string,lang=Completion.Field(msg,"language") as string;
+                if(prefix==null || suffix==null || prefix.Length>3000 || suffix.Length>1000 || lang==null || lang.Length>60)return;
+                if((DateTime.UtcNow-lastCompletion).TotalMilliseconds<550){reply(new{type="ai-result",id=id,text=""});return;}
+                var vendor=Vendor.Find(settings.Provider);var key=config.Key(vendor);string model;
+                if(String.IsNullOrEmpty(key)||!settings.Models.TryGetValue(vendor.Id,out model)){reply(new{type="ai-result",id=id,text="",error="请先设置个人 API Key 和模型。"});return;}
+                lastCompletion=DateTime.UtcNow;
+                string text=await Completion.Get(vendor,model,key,lang,prefix,suffix,job.Token);
+                job.Token.ThrowIfCancellationRequested();
+                if(member==await Account(origin))reply(new{type="ai-result",id=id,text=text});
+            }catch(OperationCanceledException){if(type=="ai-complete")reply(new{type="ai-result",id=id,text=""});}
+            catch(Exception ex){
+                if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=ex is InvalidOperationException?ex.Message:"无法连接 AI 厂商，请检查网络或个人配置。"});
+                if(type=="ai-status")reply(new{type="ai-status",id=id,enabled=false,account=(string)null});
+            }finally{if(job!=null){if(job==pendingAi){pendingAi=null;pendingId=null;} job.Dispose();}}
+        }
+    }
+}

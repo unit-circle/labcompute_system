@@ -291,6 +291,71 @@ class TestPortal(unittest.TestCase):
         # The local API must never run member scripts as its authenticated service identity.
         self.member.call('POST','/api/projects/'+self.project+'/jobs',{'script':'train.py'},503)
 
+    def test_project_inventory_and_interpreter_switch(self):
+        import sys
+        from fastapi import HTTPException
+        project = self.member.call('POST','/api/projects',{'name':'Interpreter inventory'},201)
+        url = '/api/projects/' + project['id'] + '/environment'
+        other = self.member.call('POST','/api/projects',{'name':'Another environment'},201)
+        for client in (self.admin, self.stranger):
+            client.call('GET', url, expect=404)
+        initial = self.member.call('GET', url)
+        self.assertEqual(initial['base_status'], 'ready')
+        self.assertEqual(initial['python'], '.'.join(map(str,sys.version_info[:3])))
+        wheel, raw = make_wheel('inventory_dep')
+        self.admin.call('POST','/api/packages/upload?'+urlencode({'scope':'shared','filename':wheel}),raw,201)
+        wheel, raw = make_wheel('inventory_main',requires='inventory-dep==1.0')
+        uploaded = self.member.call('POST','/api/packages/upload?'+urlencode({
+            'scope':'project','project_id':project['id'],'filename':wheel}),raw,201)
+        self.assertTrue(uploaded['applied'])
+        rows = {item['name']:item for item in self.member.call('GET', url)['packages']}
+        self.assertEqual(rows['inventory-dep']['source'], 'dependency')
+        self.assertEqual(rows['inventory-main']['source'], 'selected')
+        self.assertNotIn('inventory-main', [p['name'] for p in
+                         self.member.call('GET','/api/projects/'+other['id']+'/environment')['packages']])
+        previous = dict(previous_id='default',previous_fingerprint=project['runtime_fingerprint'])
+        with tempfile.TemporaryDirectory() as root:
+            config = Path(root) / 'site.json'
+            image = Path(root) / 'test.sif'
+            image.touch()
+            cfg = {'runtimes':{'research':{'python':'3.12','image':str(image),
+                              'build_image':'registry.example/test@sha256:'+'3'*64}}}
+            config.write_text(json.dumps(cfg),encoding='utf8')
+            with patch.dict(os.environ, LABCOMPUTE_COMPUTE_CONFIG=str(config)):
+                switch = dict(runtime_id='research', **previous)
+                self.stranger.call('PUT', url+'/runtime', switch, 404)
+                with patch('labcompute.assets.build_environment',side_effect=HTTPException(422,'Incompatible wheel')):
+                    self.member.call('PUT',url+'/runtime',switch,422)
+                self.assertEqual(self.member.call('GET',url)['runtime_id'], 'default')
+                self.member.call('DELETE','/api/projects/'+project['id']+'/packages/'+uploaded['package']['id'])
+                changed = self.member.call('PUT',url+'/runtime',switch)
+                self.assertEqual(changed['runtime_id'], 'research')
+                self.member.call('PUT',url+'/runtime',switch,409)
+                view = self.member.call('GET',url)
+                self.assertEqual((view['base_status'],view['python']), ('unavailable',None))
+                self.assertFalse(view['packages'])  # Never leak the portal interpreter as the named SIF's inventory.
+                restored = self.member.call('PUT',url+'/runtime',dict(runtime_id='default',
+                         previous_id='research',previous_fingerprint=changed['runtime_fingerprint']))
+                self.assertEqual(restored['runtime_id'], 'default')
+
+    def test_project_inventory_overrides_a_base_package(self):
+        project = self.member.call('POST','/api/projects',{'name':'Base package override'},201)
+        second = self.stranger.call('POST','/api/projects',{'name':'Isolated base package'},201)
+        url = '/api/projects/' + project['id']
+        base = {'python':'3.11','packages':[{'name':'Pkg_Example','version':'0.9'}],
+                'torch_build':{'status':'unknown','version':None,'cuda':None}}
+        with patch('labcompute.project_environment._base_packages',return_value=base):
+            filename, data = make_wheel('pkg_example','2.0')
+            pkg = self.member.call('POST','/api/packages/upload?'+urlencode({
+                'scope':'project','project_id':project['id'],'filename':filename}),data,201)
+            self.assertTrue(pkg['applied'])
+            current = self.member.call('GET',url+'/environment')
+            self.assertEqual(current['packages'],[{'name':'pkg-example','version':'2.0','source':'selected'}])
+            other = self.stranger.call('GET','/api/projects/'+second['id']+'/environment')
+            self.assertEqual(other['packages'],[{'name':'Pkg_Example','version':'0.9','source':'base'}])
+            self.member.call('DELETE',url+'/packages/'+pkg['package']['id'])
+            self.assertEqual(self.member.call('GET',url+'/environment')['packages'],other['packages'])
+
     def test_new_package_and_shared_environment(self):
         filename,data=make_wheel()
         route='/api/packages/upload?'+urlencode({'scope':'shared','filename':filename})
