@@ -18,6 +18,7 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from .memory_policy import automatic_memory
 from . import assets
 from .runtimes import resolve_runtime
 
@@ -75,7 +76,7 @@ class SSHNotebooks:
             if not s:
                 return {'state': 'STOPPED', 'available': self.available, 'transport': 'ssh', 'reason': self.failures.get(project)}
             return dict(s['public'], state='RUNNING' if s['relay'].backend.is_socket() else 'PENDING',
-                        available=True, transport='ssh')
+                        available=True, transport='ssh', memory_bytes=self.memory_usage(s))
 
     @staticmethod
     def gpu_devices():
@@ -110,6 +111,10 @@ class SSHNotebooks:
             if sum(s['owner'] == owner and s['process'].poll() is None for s in self.sessions.values()) >= 4:
                 raise HTTPException(409, 'Account notebook limit reached')
             count, memory, minutes = values['cpus'], values['memory_mb'], values['time_minutes']
+            if values.get('memory_mode') == 'auto':
+                reserved = sum(s['public']['memory_mb'] for s in self.sessions.values() if s['process'].poll() is None)
+                memory = automatic_memory(count, values.get('gpus', 0), reserved,
+                                          min(262144, int(os.getenv('LABCOMPUTE_MAX_MEMORY_MB', 262144))))
             cores = sorted(os.sched_getaffinity(0))
             if count > min(64, len(cores)) or memory > 262144 or minutes > 60:
                 raise HTTPException(422, 'SSH notebooks allow up to 64 CPUs, 256 GiB and 60 minutes')
@@ -146,7 +151,7 @@ class SSHNotebooks:
             sock = socket_root / ('lc-ide-' + ident + '.sock')
             folder = Path(tempfile.mkdtemp(prefix='lc-nb-', dir=base))
             unit = 'lc-notebook-' + ident + '.service'
-            process = relay = None
+            process = relay = registry = None
             try:
                 server_env = self.root / 'python'
                 kernel_path = str(executable)
@@ -199,6 +204,15 @@ class SSHNotebooks:
                     if Path('/proc/driver/nvidia/version').is_file():
                         cmd += ['--ro-bind', '/proc/driver/nvidia/version', '/proc/driver/nvidia/version']
                     cmd += ['--setenv', 'CUDA_VISIBLE_DEVICES', ','.join(devices)]
+                from .package_index import Registry
+                import pip
+                registry = Registry(str(folder / 'pypi.sock'))
+                if Path('/etc/ssl/certs/ca-certificates.crt').is_file():
+                    cmd += ['--ro-bind','/etc/ssl/certs/ca-certificates.crt','/etc/ssl/certs/ca-certificates.crt']
+                cmd += ['--ro-bind',str(Path(__file__).with_name('project_link.py')),'/lc-extensions/project_link.py']
+                cmd += ['--ro-bind', str(folder / 'pypi.sock'), '/pypi.sock',
+                        '--ro-bind', str(Path(pip.__file__).parent), '/lc-pip/pip',
+                        '--ro-bind', str(Path(__file__).resolve().parents[1] / 'desktop/terminal'), '/lc-static/terminal']
                 cmd += ['--ro-bind', str(server_env), '/engine', '--bind', info['path'], '/workspace',
                         '--bind', str(transport), '/transport', '--ro-bind', str(Path(__file__).with_name('notebook_kernel.py')), '/boot.py',
                         '--chdir', '/workspace', '--', '/engine/bin/python', '-I', '/boot.py']
@@ -209,26 +223,38 @@ class SSHNotebooks:
                 os.chmod(sock, 0o600 if socket_root == base else 0o660)
                 relay.backend = transport / 'server.sock'
                 process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                config = dict(token=secret, python=kernel_path, cores=cores[:count], label=runtime['label'],
+                config = dict(token=secret, fingerprint=runtime['fingerprint'], python=kernel_path, cores=cores[:count], label=runtime['label'],
                               overlay=['/packages/' + str(i) for i in range(len(overlays))], fallback=fallback)
                 process.stdin.write(json.dumps(config).encode())
                 process.stdin.close()
-                public = dict(id=ident, kind='jupyter', owner=owner, project_id=project, project_name=info['name'],
-                              cpus=count, memory_mb=memory, gpus=gpu_count, time_minutes=minutes, runtime_id=runtime['id'])
+                from .notebook_kernel import environment_path
+                public = dict(project_python=str(environment_path(runtime['fingerprint']) / 'bin/python'), id=ident, kind='jupyter', owner=owner, project_id=project, project_name=info['name'],
+                              cpus=count, memory_mb=memory, gpus=gpu_count, gpu_uuids=devices, time_minutes=minutes, runtime_id=runtime['id'])
                 self.sessions[project] = dict(public=public, owner=owner, unit=unit, token=secret, sock=sock,
-                                              cores=cores[:count], devices=devices, folder=folder, process=process, relay=relay,
+                                              cores=cores[:count], devices=devices, folder=folder, process=process, relay=relay, registry=registry,
                                               expires=time.monotonic()+minutes*60)
+                threading.Thread(target=registry.serve_forever, daemon=True).start()
                 threading.Thread(target=relay.serve_forever, daemon=True).start()
                 threading.Thread(target=self._reap, args=(project, process), daemon=True).start()
             except BaseException:
                 if process:
                     subprocess.run(['systemctl','--user','stop',unit], capture_output=True, timeout=12)
+                if registry:
+                    registry.server_close()
                 if relay:
                     relay.server_close()
                 sock.unlink(missing_ok=True)
                 shutil.rmtree(folder)
                 raise
             return self.status(owner, project)
+
+    @staticmethod
+    def memory_usage(session):
+        try:
+            group = Path((session['folder'] / 'cgroup').read_text())
+            return int((group / 'memory.current').read_text())
+        except (OSError, ValueError):
+            return None
 
     def usage(self, session):
         from .compute_metrics import empty_usage
@@ -273,6 +299,8 @@ class SSHNotebooks:
         if s['process'].poll() is None:
             subprocess.run(['systemctl', '--user', 'stop', s['unit']], check=True, timeout=25, capture_output=True)
             s['process'].wait(timeout=5)
+        s['registry'].shutdown()
+        s['registry'].server_close()
         s['relay'].shutdown()
         s['relay'].server_close()
         s['sock'].unlink(missing_ok=True)

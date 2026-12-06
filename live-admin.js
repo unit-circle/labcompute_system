@@ -12,6 +12,17 @@ export async function accountsView({user,signal}){
     }).join('')+'</div><p data-none="accounts" hidden>'+t('没有匹配的账号','No matching accounts')+'</p>';
 }
 const textState=v=>v===true?t('已连接','Available'):v===false?t('未配置或不可用','Unavailable'):esc(v?.reason??v?.state??v??'—');
+function storagePanel(storage){
+  const s=storage??{}, unknown=t('当前未取得读数','Reading unavailable');
+  const table=(headers,rows)=>'<div style="overflow-x:auto"><table class="live-table"><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(cell??'—')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  return '<section class="live-card"><h2>'+t('磁盘与存储','Disks and storage')+'</h2><h3>'+t('文件系统','Filesystems')+'</h3>'+
+    (s.volumes?.length?table([t('挂载点','Mount'),t('设备','Device'),t('已用','Used'),t('可用','Available'),t('容量','Capacity')],
+    s.volumes.map(v=>[v.mount+(s.project_mount===v.mount?t(' · 项目所在卷',' · Project volume'):''),v.device,humanBytes(v.usage?.used),humanBytes(v.usage?.free),humanBytes(v.usage?.total)])):empty(unknown))+
+    '<details><summary>'+t('块设备与分区','Block devices and partitions')+'</summary>'+
+    table([t('设备','Device'),t('上级设备','Parent'),t('类型','Type'),t('容量','Capacity')],(s.devices??[]).map(d=>[d.name,d.parent,d.type,humanBytes(d.size)]))+'</details><h3>'+
+    t('RAID 控制器物理盘','Physical drives behind RAID')+'</h3>'+
+    (s.raid?.drives?.length?table([t('槽位','Slot'),t('型号','Model'),t('容量','Capacity'),t('状态','State')],s.raid.drives.map(d=>[d.slot,d.model,d.size,d.state])):empty(t('尚未读取到 RAID 控制器的物理盘清单。','Physical drive inventory is unavailable.')))+'</section>';
+}
 const nodeFact=(k,v)=>'<div><dt>'+esc(k)+'</dt><dd>'+v+'</dd></div>';
 function auditPanel(items){
   const actions={create:t('已创建','Created'),enable:t('已启用','Enabled'),disable:t('已停用','Disabled'),role:t('已更新','Updated'),password:t('已更新','Updated'),delete:t('已删除','Deleted'),requested:t('已请求','Requested'),accepted:t('已接受','Accepted'),failed:t('失败','Failed'),created:t('已创建','Created'),deleted:t('已删除','Deleted')};
@@ -123,15 +134,17 @@ export async function opsView({signal}){
   const info=await api('/ops',{signal}),node=info.node??{},cap=info.capabilities??{},links=info.links??{};
   const power=info.power_telemetry??{},powerReasons={
     permission:t('采集服务需要读取 IPMI 传感器的权限','IPMI sensor access requires the read-only collector'),
+    timeout:t('电源传感器采样超时','Power sensor timed out'),
     unsupported:t('没有可读取的 IPMI 电源数据','No readable IPMI power data'),
     stale:t('采样已过期','Sample expired'),error:Number.isFinite(power.watts)?t('已读取功耗，模块采样未完成','Power sampled, module readings unavailable'):t('传感器读取失败','Sensor read failed')
   };
   const services=info.services??[],containers=info.containers??[],templates=info.templates??[];
   return title(t('服务器管理','Server management'),node.hostname??'',btn('refresh',t('刷新','Refresh'))) +
+    '<section class="live-card perf-panel" data-performance><h2>'+t('服务器性能','Server performance')+'</h2><p>'+t('正在读取设备…','Reading devices…')+'</p></section>'+
     Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
-    '<dl class="live-facts">'+nodeFact(t('操作系统','Operating system'),esc(node.platform??'—'))+nodeFact(t('逻辑处理器','Logical processors'),esc(node.cpu_count??'—'))+nodeFact(t('物理内存','Memory'),humanBytes(node.memory_bytes))+
-    nodeFact(t('可用内存','Available memory'),humanBytes(node.memory_available_bytes))+nodeFact(t('磁盘占用','Disk usage'),humanBytes(node.disk?.used)+' / '+humanBytes(node.disk?.total))+
-    '</dl></section>'+networkPanel(node)+
+    '<dl class="live-facts">'+nodeFact(t('操作系统','Operating system'),esc(node.platform??'—'))+nodeFact(t('内核','Kernel'),esc(node.kernel??'—'))+nodeFact(t('逻辑处理器','Logical processors'),esc(node.cpu_count??'—'))+nodeFact(t('物理内存','Memory'),humanBytes(node.memory_bytes))+
+    nodeFact(t('可用内存','Available memory'),humanBytes(node.memory_available_bytes))+
+    '</dl></section>'+storagePanel(node.storage)+networkPanel(node)+
     '<div class="live-admin-grid"><section class="live-card"><div class="sectionhead"><h2>'+t('系统服务','System services')+'</h2><span class="live-pill">'+textState(cap.systemd)+'</span></div>'+
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('受管容器','Managed containers')+'</h2><span class="live-pill">'+textState(cap.portainer)+'</span></div>'+(cap.portainer&&templates.length?btn('ops-create',t('从模板创建容器','Create from template'),'',true):'')+

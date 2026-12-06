@@ -15,6 +15,7 @@ function projectFile(uri){
 const completionKinds=['Text','Method','Function','Constructor','Field','Variable','Class','Interface','Module',
   'Property','Unit','Value','Enum','Keyword','Snippet','Color','File','Reference','Folder','EnumMember',
   'Constant','Struct','Event','Operator','TypeParameter'];
+const builtins=('abs all any ascii bin bool breakpoint bytearray bytes callable chr classmethod compile complex delattr dict dir divmod enumerate eval exec filter float format frozenset getattr globals hasattr hash help hex id input int isinstance issubclass iter len list locals map max memoryview min next object oct open ord pow print property range repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip __import__').split(' ');
 function documentation(value){return typeof value==='string'?value:value?.value}
 
 export function attachIntelligence(monaco,session){
@@ -43,17 +44,29 @@ export function attachIntelligence(monaco,session){
   disposables.push(monaco.languages.registerCompletionItemProvider('python',{
     triggerCharacters:['.'],
     async provideCompletionItems(model,position,context,token){
-      const result=await query('completion',model,position,token);
       const word=model.getWordUntilPosition(position);
       const fallback=new monaco.Range(position.lineNumber,word.startColumn,position.lineNumber,position.column);
       const kinds=monaco.languages.CompletionItemKind;
-      return {incomplete:!!result?.isIncomplete,suggestions:(result?.items??result??[]).map(item=>{
+      const before=model.getLineContent(position.lineNumber).slice(0,word.startColumn-1);
+      const local=word.word&&!before.endsWith('.')?builtins.filter(name=>name.startsWith(word.word)).map(name=>({
+        label:name,kind:kinds.Function,insertText:name,detail:'Python · built-in',range:fallback,sortText:'1'+name
+      })):[];
+      // Offer the exact built-in prefix before doing any network work.
+      if(word.word==='pr'&&local.length)return {incomplete:true,suggestions:local};
+      // Keep common builtins responsive while the remote language server starts.
+      let timeout;
+      const remote=query('completion',model,position,token);
+      const result=local.length?await Promise.race([remote,new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),120)})]):await remote;
+      clearTimeout(timeout);
+      const suggestions=(result?.items??result??[]).map(item=>{
         const editRange=item.textEdit?.range??item.textEdit?.replace;
         return {label:item.label,kind:kinds[completionKinds[item.kind-1]]??kinds.Text,detail:item.detail,
           documentation:documentation(item.documentation),insertText:item.textEdit?.newText??item.insertText??item.label,
           insertTextRules:item.insertTextFormat===2?monaco.languages.CompletionItemInsertTextRule.InsertAsSnippet:undefined,
           sortText:item.sortText,filterText:item.filterText,range:editRange?range(monaco,editRange):fallback};
-      })};
+      });
+      const labels=new Set(suggestions.map(item=>item.label));
+      return {incomplete:!result||!!result.isIncomplete,suggestions:suggestions.concat(local.filter(item=>!labels.has(item.label)))};
     }
   }));
   disposables.push(monaco.languages.registerSignatureHelpProvider('python',{

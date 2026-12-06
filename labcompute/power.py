@@ -40,9 +40,11 @@ def sample():
             fields = [value.strip()[:100] for value in line.split('|')]
             if len(fields) >= 5:
                 result['supplies'].append({'name': fields[0], 'status': fields[2], 'reading': fields[4]})
+    except subprocess.TimeoutExpired:
+        result['status'] = 'timeout'
     except (OSError, subprocess.SubprocessError):
         result['status'] = 'error'
-    if result['watts'] is not None or result['supplies']:
+    if result['status'] not in ('error','timeout') and (result['watts'] is not None or result['supplies']):
         result['status'] = 'ready'
     result['sampled_at'] = time.time()
     return result
@@ -60,7 +62,7 @@ def snapshot():
                 value = {'watts': None, 'supplies': [], 'status': 'stale', 'sampled_at': None}
         except (OSError, ValueError, KeyError, TypeError):
             value = sample()
-        _cached = time.monotonic() + 10, value
+        _cached = time.monotonic() + (2 if SNAPSHOT.is_file() else 30), value
         return value
 
 

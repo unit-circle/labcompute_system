@@ -1,4 +1,5 @@
 import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,empty,field,input,select,val,humanBytes,modal,toast,external} from './live-base.js';
+import {computeAction} from './live-compute.js';
 import {packageMark} from './package-marks.js';
 
 const shared=()=>t('整机公共库','Server-wide library');
@@ -43,7 +44,7 @@ export async function packageView(ctx,project){
     unavailable:t('服务器暂时无法读取解释器配置或镜像。','The server cannot read the runtime configuration or image.')
   }[project?.runtime_status];
   const selected=new Set(response.selected??[]),packages=(response.packages??[]).filter(item=>target||item.scope==='shared');
-  const actions='<div class="actions">'+(project?btn('pkg-runtime',t('切换解释器','Switch interpreter')):'')+btn('pkg-import',t('添加软件包','Add package'),target,true)+'</div>';
+  const actions='<div class="actions">'+(project?btn('pkg-runtime',t('切换解释器','Switch interpreter')):'')+(!target&&user.role!=='member'?btn('pkg-shared-command',t('公共库命令行安装','Install to shared library'),'',false):btn('pkg-terminal',t('项目命令行安装','Project terminal'),target))+btn('pkg-import',t('添加软件包','Add package'),target,true)+'</div>';
   const heading=project?'<div class="sectionhead"><h2>'+t('环境与软件包','Environment & packages')+'</h2>'+actions+'</div>':title(t('软件包','Packages'),t('导入新的发行包，或选用已保存的版本。','Import a distribution or reuse a saved version.'),actions);
   const selectTarget=project?'':'<div class="live-filters">'+field(t('查看范围','Show packages for'),select('catalog-target',[['',shared()],...projects.map(p=>[p.id,p.name])],target,'data-change="catalog-target"'))+'</div>';
   const serverPackages=project?'':'<section class="live-card">'+field(t('服务器已安装的解释器','Installed server interpreters'),select('catalog-runtime',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),chosen,'data-change="catalog-runtime"'))+installedPanel(inventory)+'</section><h3>'+t('可选安装包','Available archives')+'</h3>';
@@ -72,6 +73,24 @@ function projectPick(projects,id){return field(t('目标项目','Target project'
 export async function assetsAction(k,id,ctx,privateProjectId){
   const {user,projects,project,route,refresh,navigate}=ctx;
   const admin=user.role==='owner'||user.role==='admin',preferred=project?.id??route.p.get('target')??'';
+  if(k==='pkg-shared-command'&&admin){
+    modal({name:t('公共库命令行安装','Install to shared library'),fields:
+      field(t('安装命令','Install command'),input('command','','text','placeholder="pip install numpy==2.2.6" required maxlength="512" spellcheck="false"'))+
+      '<p class="live-hint">'+t('支持 pip install 和 pip download，每次导入一个适配服务器 Python 的 PyPI wheel。成员可在项目中选用该版本。依赖缺失时可继续导入依赖。','Use pip install or pip download to import one PyPI wheel for the server Python. Members can select it in their project. Import missing dependencies separately.')+'</p>',
+      submit:t('下载到公共库','Download to shared library'),onSave:async f=>{
+        await api('/packages/command',{method:'POST',body:{command:val(f,'command').trim()}});
+        toast(t('软件包已加入公共库','Package added to shared library'));await refresh();
+      }});return;
+  }
+  if(k==='pkg-terminal'){
+    const open=p=>computeAction('jupyter-terminal','',{...ctx,project:p});
+    const target=project||projects.find(p=>p.id===preferred);
+    if(target)return open(target);
+    if(!projects.length){toast(t('请先创建项目。','Create a project first.'));return}
+    modal({name:t('命令行安装','Install via terminal'),fields:projectPick(projects,projects[0].id),
+      submit:t('打开项目终端','Open project terminal'),onSave:f=>open(projects.find(p=>p.id===val(f,'project_id')))});
+    return;
+  }
   if(k==='pkg-runtime'&&project){
     const catalog=await runtimeCatalog(ctx.signal);
     const current=project.runtime_id||'default';

@@ -3,6 +3,8 @@ import hmac
 import re
 from urllib.parse import urlencode
 
+from typing import Literal
+
 from fastapi import APIRouter, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -29,6 +31,10 @@ class Limits(BaseModel):
             if key not in self.model_fields_set:
                 values.pop(key)
         return values
+
+
+class NotebookLimits(Limits):
+    memory_mode: Literal["manual", "auto"] = "manual"
 
 
 class Job(Limits):
@@ -103,6 +109,54 @@ def job_logs(project_id:str,job_id:str,request:Request):
     return svc(request).logs(actor(request)["id"],project_id,job_id)
 
 
+class ScriptFile(BaseModel):
+    path: str = Field(min_length=1, max_length=512)
+
+
+def script_request(request, project_id, ident, body=None):
+    service = svc(request)
+    owner = actor(request)["id"]
+    if not re.fullmatch(r'[a-f0-9-]{36}', ident):
+        raise HTTPException(422, 'Invalid run identifier')
+    connection = service.notebooks.connection(owner, project_id)
+    # Connect only to the server-owned relay selected for this account and project.
+    import http.client
+    import json
+    import socket
+    client = http.client.HTTPConnection('localhost', timeout=6)
+    try:
+        client.sock = socket.socket(socket.AF_UNIX)
+        client.sock.settimeout(6)
+        client.sock.connect(connection['socket'])
+        client.request('POST' if body else 'GET', '/labcompute/run/' + ident,
+                       body=json.dumps({'path':body.path}) if body else None,
+                       headers={'Authorization':'token '+connection['token'], 'Content-Type':'application/json'})
+        response = client.getresponse()
+        if response.status != 200:
+            raise HTTPException(409 if response.status == 409 else 422 if response.status == 422 else 503,
+                                {409:'Another script is running in this project',422:'Select a project Python file',
+                                 404:'Run unavailable. Restart the project session after updating the server'}.get(
+                                     response.status, 'Project runner unavailable'))
+        result = json.loads(response.read(512*1024))
+        return JSONResponse(result, headers={'Cache-Control':'no-store'})
+    except (OSError, ValueError, http.client.HTTPException):
+        raise HTTPException(503, 'Project session disconnected') from None
+    finally:
+        client.close()
+
+
+@router.post("/projects/{project_id}/run/{ident}")
+def run_file(project_id:str, ident:str, body:ScriptFile, request:Request):
+    if not body.path.lower().endswith('.py') or any(p in ('', '.', '..') for p in body.path.split('/')):
+        raise HTTPException(422, 'Select a project Python file')
+    return script_request(request, project_id, ident, body)
+
+
+@router.get("/projects/{project_id}/run/{ident}")
+def run_result(project_id:str, ident:str, request:Request):
+    return script_request(request, project_id, ident)
+
+
 @router.get("/projects/{project_id}/jupyter")
 def project_jupyter(project_id:str,request:Request):
     service = svc(request)
@@ -111,7 +165,7 @@ def project_jupyter(project_id:str,request:Request):
 
 
 @router.post("/projects/{project_id}/jupyter",status_code=202)
-def start_jupyter(project_id:str,body:Limits,request:Request,idempotency_key:str|None=Header(None)):
+def start_jupyter(project_id:str,body:NotebookLimits,request:Request,idempotency_key:str|None=Header(None)):
     s=svc(request); user=actor(request)
     if s.notebooks.available:
         values = body.launch_values()

@@ -32,6 +32,9 @@ class DesktopCompletionTest {
         }
     }
     static void Main(){
+        var handshake=new HttpRequestException("Transport failed",new WebException("TLS",WebExceptionStatus.SecureChannelFailure));
+        Require(Completion.IsTlsFailure(handshake),"Nested TLS handshake error");
+        Require(!Completion.IsTlsFailure(new WebException("DNS",WebExceptionStatus.NameResolutionFailure)),"DNS misclassified as TLS");
         string tmp=Path.Combine(Path.GetTempPath(),"LabCompute-ai-qa-"+Guid.NewGuid().ToString("N"));
         string synthetic=Guid.NewGuid().ToString("N");
         try{
@@ -49,7 +52,7 @@ class DesktopCompletionTest {
                     Require(received=="answer","Wrong suggestion: "+vendor.Id);
                     handler.status=HttpStatusCode.Unauthorized;
                     try{Completion.Send(client,vendor,"test-model",synthetic,"python","return ","",CancellationToken.None).GetAwaiter().GetResult();throw new Exception("401 accepted");}
-                    catch(InvalidOperationException ex){Require(ex.Message.Contains("401")&&!ex.Message.Contains(synthetic),"Authentication error");}
+                    catch(ProviderHttpError ex){Require(ex.Describe(false).Contains("401")&&ex.Describe(true).Contains("Authentication failed")&&!ex.Message.Contains(synthetic)&&!Completion.IsTlsFailure(ex),"Authentication error");}
                 }
             }
             prefs.Enabled=false;a.Save(prefs,v,"",true);Require(a.Key(v)==""&&!a.Read().Enabled,"Key removal");

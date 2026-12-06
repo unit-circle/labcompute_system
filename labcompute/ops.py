@@ -22,8 +22,11 @@ from pydantic import BaseModel, ConfigDict
 from .core_api import actor,core
 from .network import NetworkSampler
 from .power import snapshot as power_snapshot
+from .performance import Performance
 
 router=APIRouter()
+
+performance_sampler = Performance()
 network_sampler=NetworkSampler()
 MANAGED_LABEL='org.labcompute.managed'
 PLATFORM_LABEL='org.labcompute.role'
@@ -58,6 +61,9 @@ def operation(request,user,name,target):
         audit(request,user,name+'.accepted',target)
 
 
+from .storage import snapshot as storage_snapshot
+
+
 def node_info(root):
     disk=shutil.disk_usage(root)
     memory=available=None
@@ -74,10 +80,14 @@ def node_info(root):
         if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(info)):
             memory,available=info.physical,info.available
     network=network_sampler.sample()
-    return {'hostname':socket.gethostname(),'platform':platform.platform(),'cpu_count':os.cpu_count(),
+    try:
+        distribution = platform.freedesktop_os_release().get('PRETTY_NAME') or platform.system()
+    except (OSError, AttributeError):
+        distribution = platform.system()
+    return {'hostname':socket.gethostname(),'platform':distribution,'kernel':platform.release(),'cpu_count':os.cpu_count(),
             'memory_bytes':memory,'memory_available_bytes':available,
             'load_averages':list(os.getloadavg()) if hasattr(os,'getloadavg') else None,
-            'disk':{'total':disk.total,'used':disk.used,'free':disk.free},'network':network['network'],
+            'storage':storage_snapshot(root), 'disk':{'total':disk.total,'used':disk.used,'free':disk.free},'network':network['network'],
             'network_sampled_at':network['sampled_at'],'network_sample_interval_seconds':network['sample_interval_seconds']}
 
 
@@ -364,6 +374,12 @@ def member_links(request:Request):
     return links(['ondemand'])
 
 
+@router.get('/ops/performance')
+def performance(request:Request):
+    manager(request)
+    return performance_sampler.snapshot(request.app.state.gpu_software, core(request).homes)
+
+
 @router.get('/ops/network')
 def network(request:Request):
     manager(request)
@@ -395,7 +411,7 @@ def summary(request:Request):
                  WHERE action LIKE 'service.%' OR action LIKE 'container.%' OR action LIKE 'power.%'
                  OR action IN ('account.create','account.role','account.enable','account.disable','account.delete')
                  ORDER BY seq DESC LIMIT 50""")]
-    return {'power_telemetry':power_snapshot(),'audit':history,'node':node_info(core(request).root),'services':services,'containers':containers,
+    return {'power_telemetry':power_snapshot(),'audit':history,'node':node_info(core(request).homes),'services':services,'containers':containers,
             'images':managed_images(containers,available),
             'capabilities':{'systemd':ready,'portainer':adapter.enabled and 'portainer' not in errors,
                             'power':ready and os.getenv('LABCOMPUTE_ALLOW_POWER')=='1'},

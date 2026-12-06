@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh RAID physical drive inventory
+[Timer]
+OnBootSec=10s
+OnUnitInactiveSec=3min
+[Install]
+WantedBy=timers.target

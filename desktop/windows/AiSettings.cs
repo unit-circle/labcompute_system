@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Threading;
 using System.Windows.Forms;
 namespace LabCompute.Desktop {
     sealed class AiSettings : Form {
@@ -9,6 +10,9 @@ namespace LabCompute.Desktop {
         readonly TextBox key=new TextBox{Dock=DockStyle.Fill,UseSystemPasswordChar=true,MaxLength=1024};
         readonly CheckBox enabled=new CheckBox{AutoSize=true,Text="为这个账号开启 AI 行内补全"};
         readonly CheckBox erase=new CheckBox{AutoSize=true,Text="移除此厂商已保存的密钥"};
+        readonly Button probe=new Button{AutoSize=true};
+        readonly Label result=new Label{AutoSize=true,MaximumSize=new Size(490,0)};
+        CancellationTokenSource testing;
         readonly Label hint=new Label{AutoSize=true};
         readonly PersonalAi store;
         readonly bool english;
@@ -32,6 +36,11 @@ namespace LabCompute.Desktop {
             var disclosure=new Label{AutoSize=true,MaximumSize=new Size(490,0),Margin=new Padding(3,12,3,8),
                 Text=L("开启后，桌面端会把当前文件光标前最多 3,000 个字符、后最多 1,000 个字符发给所选厂商。调用使用你自己的额度。密钥使用 Windows 账户加密保存在本机。","When enabled, the desktop app sends up to 3,000 characters before the cursor and 1,000 after it to the selected provider. Requests use your own quota. Your key is encrypted on this PC using your Windows account.")};
             Add(disclosure);
+            probe.Text=L("测试 API 补全","Test API completion");Add(probe);Add(result);
+            probe.Click+=async(s,e)=>await Probe();
+            model.TextChanged+=(s,e)=>ResetProbe();key.TextChanged+=(s,e)=>ResetProbe();
+            erase.CheckedChanged+=(s,e)=>ResetProbe();vendors.SelectedIndexChanged+=(s,e)=>ResetProbe();
+            FormClosed+=(s,e)=>ResetProbe();
             var buttons=new FlowLayoutPanel{Dock=DockStyle.Fill,AutoSize=true,FlowDirection=FlowDirection.RightToLeft};
             var save=new Button{Text=L("保存","Save"),AutoSize=true};
             var cancel=new Button{Text=introduction?L("跳过，进入工作区","Skip for now"):L("取消","Cancel"),AutoSize=true,DialogResult=DialogResult.Cancel};
@@ -49,6 +58,39 @@ namespace LabCompute.Desktop {
             endpoint.Text=v.Endpoint;model.Text=prefs.Models.TryGetValue(v.Id,out value)?value:v.DefaultModel;
             key.Clear();erase.Checked=false;
             hint.Text=store.HasKey(v)?L("已保存密钥。留空继续使用，输入新值可替换。","Key saved. Leave blank to keep it or enter a replacement."):L("此账号尚未保存该厂商密钥。","No key saved for this provider.");
+        }
+        void ResetProbe(){
+            var previous=testing;testing=null;if(previous!=null)previous.Cancel();
+            if(!IsDisposed){probe.Enabled=true;result.Text="";}
+        }
+        async System.Threading.Tasks.Task Probe(){
+            var vendor=(Vendor)vendors.SelectedItem;
+            if(vendor==null)return;
+            var request=new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            testing=request;probe.Enabled=false;
+            try{
+                string secret=key.Text.Trim(), id=model.Text.Trim();
+                if(secret.Length==0&&!erase.Checked)secret=store.Key(vendor);
+                if(erase.Checked||String.IsNullOrEmpty(secret)||String.IsNullOrEmpty(id)){
+                    result.Text=L("请填写模型 ID 和个人 API Key。","Enter a model ID and a personal API key.");return;
+                }
+                result.Text=L("正在用一行示例代码测试模型…","Testing the model with a sample line…");
+                var watch=System.Diagnostics.Stopwatch.StartNew();
+                string sample=await Completion.Get(vendor,id,secret,"python","def add(a, b):\n    return ","\n",request.Token);
+                if(!request.IsCancellationRequested)result.Text=String.IsNullOrWhiteSpace(sample)?
+                    L("已收到响应，但模型没有返回补全内容。","Connected, but the model returned no completion."):
+                    L("测试通过，已收到代码补全","Code completion received")+" · "+watch.ElapsedMilliseconds+" ms";
+            }catch(OperationCanceledException){
+                if(!IsDisposed&&testing==request)result.Text=L("请求已取消或超时。","The request was canceled or timed out.");
+            }catch(ProviderHttpError ex){
+                if(!IsDisposed&&testing==request)result.Text=ex.Describe(english);
+            }catch(Exception ex){
+                if(!IsDisposed&&testing==request)result.Text=Completion.IsTlsFailure(ex)?
+                    L("TLS 安全连接失败，请检查 Windows 或代理的证书设置。","TLS negotiation failed. Check the Windows or proxy certificate settings."):
+                    L("请求未完成，请检查网络、代理或厂商服务。","The request did not complete. Check the network, proxy or provider.");
+            }finally{
+                if(testing==request){testing=null;if(!IsDisposed)probe.Enabled=true;}request.Dispose();
+            }
         }
         void SaveSelection(){
             try{

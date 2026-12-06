@@ -2,7 +2,7 @@ import {prefs} from './appearance.js';
 import {api,endpoint,projectPath,t,esc,toast} from './live-base.js';
 import {preferenceLabel,projectAction} from './live-project.js';
 import {assetsAction} from './live-assets.js';
-import {computeAction} from './live-compute.js';
+import {computeAction,ensureProjectSession} from './live-compute.js';
 import {attachIntelligence} from './live-ide-intelligence.js';
 import {attachInlineAI} from './live-ide-ai.js';
 
@@ -67,7 +67,7 @@ export function updateLabels(d,modified){
   }
   if(s.active===d){
     const run=by(s.page,'run');
-    if(run){run.disabled=!/\.py$/i.test(d.name)||d.busy;run.textContent=modified(d)||!d.path?t('▶ 保存并运行','▶ Save & run'):t('▶ 运行','▶ Run')}
+    if(run){run.disabled=!/\.py$/i.test(d.name)||d.busy||s.running;run.textContent=modified(d)||!d.path?t('▶ 保存并运行','▶ Save & run'):t('▶ 运行','▶ Run')}
   }
 }
 function renderTabs(s){
@@ -140,7 +140,32 @@ async function loadLog(s,page,job,selection){
     if(samePane(s,page)&&s.logSeq===seq&&selection.value===job)text.textContent=result.text||t('暂无输出。','No output yet.');
   }catch(e){if(samePane(s,page)&&s.logSeq===seq)text.textContent=e.message}
 }
+function paintRun(s){
+  if(!s.page?.isConnected||!s.output||!s.runView)return;
+  by(s.page,'output').hidden=false;by(s.page,'job').hidden=true;
+  by(s.page,'logs').setAttribute('aria-expanded','true');
+  by(s.page,'logtext').textContent=s.directOutput;
+}
+async function runFile(s,d){
+  if(s.running)return;
+  s.running=true;s.output=true;s.runView=true;s.listSeq=(s.listSeq??0)+1;s.logSeq++;
+  s.directOutput=t('正在准备项目解释器…','Starting project interpreter…');paintRun(s);s.hooks.update();
+  try{
+    const signal=s.treeOwner.signal, url=projectPath(s.project.id)+'/run/'+crypto.randomUUID();
+    await ensureProjectSession(s.project,signal);
+    let result=await api(url,{method:'POST',body:{path:d.path},signal});
+    for(;;){
+      s.directOutput=[result.python+' · /workspace/'+d.path,result.truncated?t('仅显示最后 64 KiB 输出','Showing last 64 KiB'):'',
+        result.output,result.exit_code==null?t('运行中…','Running…'):t('退出码 ','Exit code ')+result.exit_code].filter(Boolean).join('\n');
+      paintRun(s);
+      if(result.exit_code!=null)break;
+      await new Promise(resolve=>setTimeout(resolve,500));result=await api(url,{signal});
+    }
+  }catch(error){s.directOutput=error.message;paintRun(s)}
+  finally{s.running=false;if(workspace===s)s.hooks.update()}
+}
 async function showOutput(s){
+  s.runView=false;
   s.output=true;
   const page=s.page,area=by(page,'output');area.hidden=false;
   by(page,'logs').setAttribute('aria-expanded','true');
@@ -213,19 +238,15 @@ function events(s,page,d){
       try{await changeEnvironment(s,action)}catch(err){if(samePane(s,page))toast(err.message)}
     }
     if(action==='logs'){if(s.output){s.output=false;by(page,'output').hidden=true;b.setAttribute('aria-expanded','false')}else void showOutput(s)}
-    if(action==='refresh-log')void showOutput(s);
+    if(action==='refresh-log'){if(s.runView)paintRun(s);else void showOutput(s)}
     if(action==='run'&&!d.busy){
       if(s.hooks.modified(d)||!d.path)await s.hooks.save();
       if(workspace!==s||s.active!==d||!d.path||s.hooks.modified(d)||d.conflict)return;
+      if(!s.project.runtime_user){await runFile(s,d);return}
       try{
-        await computeAction('job-new',d.path,{project:s.project,route:{p:new URLSearchParams({tab:'jobs'})},
-          refresh:()=>workspace===s?showOutput(s):undefined});
-        const pathField=document.querySelector('dialog[open] input[name=script]');
-        if(pathField){
-          const note=document.createElement('p');note.className='live-hint';
-          note.textContent=t('运行目录：/workspace（当前项目）。','Working directory: /workspace (this project).');
-          pathField.closest('label').before(note);
-        }
+        const session=await api(projectPath(s.project.id)+'/jupyter');
+        if(session.transport==='ssh'&&session.available)await runFile(s,d);
+        else await computeAction('job-new',d.path,{project:s.project,route:{p:new URLSearchParams({tab:'jobs'})},refresh:()=>showOutput(s)});
       }catch(err){toast(err.message)}
     }
   });
@@ -265,7 +286,21 @@ async function mountCode(s,d,page){
       automaticLayout:true,fontSize:s.font,fontFamily:'Cascadia Code, Consolas, Menlo, monospace',fontLigatures:false,
       lineNumbersMinChars:3,glyphMargin:false,minimap:{enabled:false},padding:{top:13,bottom:10},tabSize:4,
       fixedOverflowWidgets:true,scrollBeyondLastLine:false,overviewRulerBorder:false,
+      quickSuggestions:{other:'on',strings:'off',comments:'off'},quickSuggestionsDelay:30,
+      suggestOnTriggerCharacters:true,tabCompletion:'on',suggestSelection:'first',
+      inlineSuggest:{enabled:true,showToolbar:'onHover'},
       'semanticHighlighting.enabled':true,ariaLabel:t('项目代码编辑器','Project code editor'),wordWrap:'off'});
+    function suggestPrefix(){
+      if(model.getLanguageId()!=='python'||!editor.hasTextFocus())return;
+      const pos=editor.getPosition(),word=model.getWordUntilPosition(pos);
+      if(word.word!=='pr')return;
+      const line=model.getLineContent(pos.lineNumber);
+      if(line[word.startColumn-2]==='.')return;
+      const tokens=M.editor.tokenize(line,'python')[0];
+      const token=tokens.filter(item=>item.offset<=word.startColumn-1).at(-1);
+      if(!/string|comment/.test(token?.type||''))editor.trigger('keyboard','editor.action.triggerSuggest',{});
+    }
+    editor.onDidType(suggestPrefix);editor.onDidCompositionEnd(suggestPrefix);
     editor.onDidChangeModelContent(()=>{
       d.content=model.getValue();fallback.value=d.content;s.hooks.update();s.intelligence.diagnose(model);
     });
@@ -317,7 +352,7 @@ export function render(shell,d,hooks){
       '<div class="ide-output-path"><span>'+t('运行目录：/workspace（当前项目）','Working directory: /workspace (this project)')+'</span>'+
       '<a href="#project?'+esc(new URLSearchParams({id:s.project.id,tab:'files'}).toString())+'">'+t('查看结果文件','Browse result files')+'</a></div>'+
       '<pre data-ide="logtext" tabindex="0"></pre></section></section></div>'+
-    '<footer class="ide-footer"><span data-editor-status role="status"></span>'+button('logs',t('任务日志','Job logs'))+
+    '<footer class="ide-footer"><span data-editor-status role="status"></span>'+'<a href="#project?'+esc(new URLSearchParams({id:s.project.id,tab:'terminal'}).toString())+'">'+t('项目终端','Terminal')+'</a>'+button('logs',t('任务日志','Job logs'))+
     (!d.preview&&d.path?'<a download href="'+esc(endpoint(projectPath(d.project.id)+'/download',{path:d.path}))+'">'+t('下载','Download')+'</a><button data-action="editor-delete" type="button">'+t('删除','Delete')+'</button>':'')+
     '<button type="button" data-ide="ai" hidden title="'+t('AI 补全设置','AI completion settings')+'"></button>'+
     '<span data-ide="service"></span><span data-ide="position"></span>'+button('shrink','A−',t('缩小字号','Smaller code font'))+
@@ -341,6 +376,6 @@ export function render(shell,d,hooks){
     if(!d.path&&hooks.focus)page.querySelector('[name=editorname]').focus();
     void mountCode(s,d,page);
   }
-  if(s.output)void showOutput(s);
+  if(s.output){if(s.runView)paintRun(s);else void showOutput(s)}
   document.title=(d.name||t('新文件','New file'))+' · '+s.project.name+' · LabCompute';
 }

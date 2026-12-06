@@ -17,6 +17,7 @@ from pathlib import PurePosixPath
 
 from fastapi import HTTPException
 
+from .memory_policy import automatic_memory
 from .compute_backends import ComputeUnavailable, Dcgm, Hub, IDENTITY, ServiceReply, Slurm, SubmissionRejected, TERMINAL, instant
 from .compute_metrics import NodeMetrics, empty_usage
 from .runtimes import RuntimeConfigError, UnknownRuntime, resolve_runtime
@@ -188,6 +189,8 @@ class Compute:
                 if found:
                     row=found[0]
                     values=values|self.device_request(values,project,row)
+                    if kind == 'jupyter' and values.get('memory_mode') == 'auto':
+                        values['memory_mb'] = row['memory_mb']
                     if any(row[k]!=values[k] for k in settings_spec()) or row.get("requested_gpu_uuid")!=values.get("gpu_uuid") or row["script"]!=values.get("script") or json.loads(row["args"])!=values.get("args",[]):
                         deny(409,"Idempotency key already used for another launch")
                     return row
@@ -202,6 +205,9 @@ class Compute:
                                 deny(409,"Stop the existing Jupyter session before changing its compute device")
                         return self.get(records[0]["id"])
             values=values|self.device_request(values,project)
+            if kind == 'jupyter' and values.get('memory_mode') == 'auto':
+                reserved = sum(row['memory_mb'] for row in self.rows(ACTIVE_WHERE, ACTIVE_PARAMS))
+                values['memory_mb'] = automatic_memory(values['cpus'], values['gpus'], reserved, settings_spec()['memory_mb'])
             for name,limit in settings_spec().items():
                 if not (0 if name=="gpus" else 1) <= values[name] <= limit:
                     deny(422,"Requested "+name+" exceeds configured limits")

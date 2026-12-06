@@ -91,6 +91,10 @@ class TestPortal(unittest.TestCase):
         cls.project=cls.member.call('POST','/api/projects',{'name':'My research'},201)['id']
         cls.other=cls.stranger.call('POST','/api/projects',{'name':'My research'},201)['id']
 
+    def test_shared_install_command_permissions(self):
+        self.member.call('POST','/api/packages/command',{'command':'pip install lab-example'},403)
+        self.admin.call('POST','/api/packages/command',{'command':'pip install --target=/tmp/elsewhere x'},422)
+
     @classmethod
     def tearDownClass(cls):
         cls.host.should_exit=True

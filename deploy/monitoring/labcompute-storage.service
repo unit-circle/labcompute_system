@@ -1,0 +1,13 @@
+[Unit]
+Description=Read RAID physical drive inventory
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/labcompute-storage.py
+RuntimeDirectory=labcompute-storage
+RuntimeDirectoryPreserve=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0022

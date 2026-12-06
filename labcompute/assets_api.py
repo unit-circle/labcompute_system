@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
-from . import assets
+from . import assets, shared_command
 from .core_api import actor, core
 from .downloads import fetch_archive
 from .project_environment import installed_runtime, inventory, switch_runtime
@@ -84,7 +84,7 @@ async def receive(request,scope,project,kind,filename,source,label='',url=None):
         return await _receive(request,scope,project,kind,filename,source,label,url)
 
 
-async def _receive(request,scope,project,kind,filename,source,label,url):
+async def _receive(request,scope,project,kind,filename,source,label,url,command=None):
     store,uid=core(request),actor(request)['id']
     root=assets.storage(store)
     with closing(store.connect()) as db:
@@ -104,7 +104,7 @@ async def _receive(request,scope,project,kind,filename,source,label,url):
     path=Path(raw)
     try:
         with os.fdopen(fd,'wb') as f:
-            if url is None:
+            if url is None and command is None:
                 size=0
                 async for chunk in request.stream():
                     size+=len(chunk)
@@ -114,8 +114,13 @@ async def _receive(request,scope,project,kind,filename,source,label,url):
                         await run_in_threadpool(f.write,chunk)
                 if not size:
                     raise HTTPException(422,'Empty file.')
+        expected = None
+        if command is not None:
+            url, expected = await run_in_threadpool(shared_command.resolve, command, root/'tmp')
         if url is not None:
             filename=await run_in_threadpool(fetch_archive,url,path,limit)
+        if expected:
+            await run_in_threadpool(shared_command.verify, path, expected)
         record=await run_in_threadpool(assets.put,store,uid,scope,project,kind,path,filename,source,label)
     except OSError as error:
         if error.errno==28:
@@ -138,6 +143,24 @@ async def _receive(request,scope,project,kind,filename,source,label,url):
                 raise
             answer['preparation_error']=error.detail
     return answer
+
+
+class SharedCommand(BaseModel):
+    command: str
+
+
+@router.post('/packages/command', status_code=201)
+async def install_shared(request: Request, body: SharedCommand):
+    store, uid = core(request), actor(request)['id']
+    with closing(store.connect()) as db:
+        assets.authorize(db, uid, 'shared', None)
+    if len(body.command) > 512:
+        raise HTTPException(422, 'Command is too long.')
+    slots = request.app.state.asset_transfers
+    if slots.locked():
+        raise HTTPException(429, 'Other transfers are in progress. Retry shortly.')
+    async with slots:
+        return await _receive(request, 'shared', None, 'package', '', 'command', '', None, body.command)
 
 
 @router.post('/packages/upload',status_code=201)

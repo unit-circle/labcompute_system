@@ -32,7 +32,12 @@ withPortalBrowser(async(browser,base)=>{
     await page.goto(base+'/#editor?'+new URLSearchParams({id:p.id,path:'main.py'}));
     const editor=()=>page.locator('.monaco-editor').first();
     const clickEditor=async()=>{await editor().locator('.view-lines').click({position:{x:45,y:8}})};
-    await editor().waitFor();await clickEditor();await page.keyboard.press('Control+End');await page.keyboard.type('helper.');
+    await editor().waitFor();await clickEditor();await page.keyboard.press('Control+End');await page.keyboard.type('pr');
+    await page.getByRole('option',{name:/^print\b/}).first().waitFor();
+    await page.keyboard.press('Tab');
+    await page.waitForFunction(()=>document.querySelector('[name=editorcode]').value.endsWith('print'));
+    await page.keyboard.press('Shift+Home');await page.keyboard.press('Backspace');
+    await page.keyboard.type('helper.');
     await page.getByRole('option',{name:/solve/}).waitFor({timeout:18000});await page.keyboard.press('Escape');
     assert.ok((await page.getByRole('tab',{name:/main\.py/}).innerText()).includes('●'));
     await page.locator('[data-ide=runtime]').click();
@@ -59,8 +64,16 @@ withPortalBrowser(async(browser,base)=>{
     await page.getByText('运行目录：/workspace（当前项目）').waitFor();
     assert.match(await page.getByRole('link',{name:'查看结果文件'}).getAttribute('href'),/tab=files/);
     await page.locator('[data-ide="run"]').click();
-    await page.getByRole('dialog').getByText('任务调度尚未就绪').waitFor();
-    await page.getByRole('dialog').getByRole('button',{name:'关闭',exact:true}).click();
+    await page.locator('[data-ide="logtext"]').getByText('当前服务器未启用项目隔离会话。').waitFor();
+    await page.route('**/jupyter', route=>route.fulfill({json:{available:true,state:'RUNNING',transport:'ssh'}}));
+    let submitted;
+    await page.route('**/run/*', route=>{
+      if(route.request().method()==='POST')submitted=route.request().postDataJSON().path;
+      return route.fulfill({json:{output:'42\n',python:'/workspace/env/bin/python',exit_code:0}});
+    });
+    await page.locator('[data-ide="run"]').click();
+    await page.waitForFunction(()=>document.querySelector('[data-ide="logtext"]').textContent.includes('退出码 0'));
+    assert.equal(submitted,'helper.py');
     assert.equal(await page.evaluate(()=>window.aiTest.requests.length),0);
     await page.locator('[data-ide="ai"]').click();
     await page.locator('[data-ide="ai"]').getByText('AI 补全已开启').waitFor();

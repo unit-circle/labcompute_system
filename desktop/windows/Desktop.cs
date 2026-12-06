@@ -8,6 +8,9 @@ using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
+// The framework target selects the Windows TLS defaults for the desktop process.
+[assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+
 namespace LabCompute.Desktop {
     static class Program {
         internal static bool AcceptAddress(string value, out Uri endpoint) {
@@ -28,6 +31,71 @@ namespace LabCompute.Desktop {
         string storage = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LabCompute", "Desktop");
         string sshProfilePath;
         SshWorkspace ssh;
+        string settingsRoot;
+        NetworkOptions network=new NetworkOptions();
+        ProjectLink link;
+        string linkedSocket;
+        int linkEpoch;
+        readonly System.Threading.SemaphoreSlim linkGate=new System.Threading.SemaphoreSlim(1,1);
+        void ReleaseLink(){
+            linkEpoch++;var old=link;link=null;linkedSocket=null;
+            if(old!=null)old.Dispose();
+        }
+        string OptionsPath(SshWorkspace target){return Path.Combine(settingsRoot,"SSH",target.ProfileId,"connection.json");}
+        bool ChooseMode(SshWorkspace target){
+            using(var form=new NetworkSettings(NetworkOptions.Read(OptionsPath(target)),target.Name)){
+                if(form.ShowDialog(this)!=DialogResult.OK)return false;
+                var next=form.Selection;
+                if(next.Forward&&next.BrowserPort==target.Endpoint.Port ||next.Reverse&&next.ProxyPort==target.Endpoint.Port){
+                    MessageBox.Show(this,"工作台占用的本机端口不能用作代理或项目网页端口。");return false;
+                }
+                NetworkOptions.Save(OptionsPath(target),next);ReleaseLink();network=next;return true;
+            }
+        }
+        void ConfigureSsh(bool changeServer=false){
+            if(connecting)return;
+            try{
+                if(ssh!=null&&!changeServer){ChooseMode(ssh);return;}
+                using(var form=new NewSshProfile(settingsRoot)){
+                    if(form.ShowDialog(this)!=DialogResult.OK)return;
+                    var target=new SshWorkspace(form.Profile,this);
+                    if(view.Visible&&MessageBox.Show(this,"切换到 SSH 工作区将关闭当前工作区。已保存编辑内容后再继续。","切换连接",MessageBoxButtons.OKCancel)!=DialogResult.OK){target.Dispose();return;}
+                    if(!ChooseMode(target)){target.Dispose();return;}
+                    var path=Path.Combine(settingsRoot,"ssh-workspace.json");
+                    NetworkOptions.Save(path,form.Profile);sshProfilePath=path;
+                    if(frontend!=null){frontend.Dispose();frontend=null;}
+                    foreach(Form tool in OwnedForms)tool.Close();
+                    if(view.CoreWebView2!=null){view.Dispose();view=NewView();Controls.Add(view);}
+                    ReleaseLink();CancelAi();server=null;
+                    if(ssh!=null){ssh.Disconnected-=SshDisconnected;ssh.Dispose();}
+                    PrepareSsh(target);ShowConnection("设置已保存。点击连接服务器。");
+                }
+            }catch(Exception ex){MessageBox.Show(this,ex.Message,"连接设置");}
+        }
+        void PrepareSsh(SshWorkspace target){
+            ssh=target;ssh.Disconnected+=SshDisconnected;
+            storage=Path.Combine(settingsRoot,"SSH",ssh.ProfileId);
+            network=NetworkOptions.Read(OptionsPath(ssh));address.ReadOnly=true;address.Text=ssh.Destination;enter.Text="连接服务器";
+        }
+        async Task<int> ProjectPort(string socket,string token){
+            int epoch=linkEpoch;
+            await linkGate.WaitAsync();
+            try{
+                if(epoch!=linkEpoch||closing||ssh==null)throw new IOException("连接设置已更改，请重试。");
+                int port=await ssh.NotebookPort(socket);
+                if(epoch!=linkEpoch)throw new IOException("连接已更改。");
+                if(network.Mode=="direct")return port;
+                if(link!=null&&link.Ready&&linkedSocket==socket)return port;
+                if(String.IsNullOrEmpty(token)||token.Length>512)throw new IOException("请重新打开项目会话以应用转发。");
+                ReleaseLink();epoch=linkEpoch;
+                var next=new ProjectLink(port,token,network);link=next;
+                try{
+                    await next.Start();
+                    if(epoch!=linkEpoch)throw new IOException("连接已关闭。");
+                    linkedSocket=socket;return port;
+                }catch{next.Dispose();if(link==next)ReleaseLink();throw;}
+            }finally{linkGate.Release();}
+        }
         DesktopFrontend frontend;
         bool closing;
         readonly Panel connect = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(22,24,22) };
@@ -48,6 +116,8 @@ namespace LabCompute.Desktop {
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             var tools = new ToolStripMenuItem("工作区(&W)");
             tools.DropDownItems.Add("连接设置", null, (s,e) => ConnectionSettings());
+            tools.DropDownItems.Add("SSH 连接模式…", null, (s,e) => ConfigureSsh());
+            tools.DropDownItems.Add("切换 SSH 服务器…", null, (s,e) => ConfigureSsh(true));
             tools.DropDownItems.Add("个人 AI 补全…", null, async (s,e) => await EditAi());
             tools.DropDownItems.Add("重新加载", null, (s,e) => { if(view.Visible && view.CoreWebView2 != null) view.Reload(); });
             tools.DropDownItems.Add("退出", null, (s,e) => Close());
@@ -59,6 +129,8 @@ namespace LabCompute.Desktop {
             stack.Controls.Add(new Label { Text="LabCompute", AutoSize=true, Font=new Font("Segoe UI",28,FontStyle.Bold), ForeColor=Color.FromArgb(194,228,154) });
             stack.Controls.Add(new Label { Text="连接服务器", AutoSize=true, Margin=new Padding(3,14,3,10), Font=new Font("Microsoft YaHei UI",16,FontStyle.Bold), ForeColor=Color.WhiteSmoke });
             stack.Controls.Add(address);
+            var modes=new Button{Text="SSH 连接模式…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
+            modes.Click+=(s,e)=>ConfigureSsh();stack.Controls.Add(modes);
             stack.Controls.Add(note);
             enter.Margin = new Padding(3,18,3,3); stack.Controls.Add(enter);
             connect.Controls.Add(stack);
@@ -68,12 +140,15 @@ namespace LabCompute.Desktop {
             enter.Click += async (s,e) => await OpenServer();
             address.KeyDown += async (s,e) => { if(e.KeyCode==Keys.Enter) { e.SuppressKeyPress=true; await OpenServer(); } };
             Shown += async (s,e) => {
+                settingsRoot=storage;
                 string profile=Path.Combine(storage,"ssh-workspace.json");
                 if(File.Exists(profile)) {
                     sshProfilePath=profile;
-                    address.ReadOnly=true;
-                    enter.Text="连接服务器";
-                    await OpenServer();
+                    try{
+                        PrepareSsh(new SshWorkspace(profile,this));
+                        if(!File.Exists(OptionsPath(ssh))&&!ChooseMode(ssh)){ShowConnection("可从 SSH 连接模式选择，或直接连接。");return;}
+                        await OpenServer();
+                    }catch(Exception ex){ShowConnection("SSH 配置读取失败。"+ex.Message);}
                     return;
                 }
                 string remembered = "";
@@ -83,15 +158,16 @@ namespace LabCompute.Desktop {
                 if(known) {address.Text=previous.AbsoluteUri;await OpenServer();}
                 else ShowConnection("填写管理员提供的 HTTPS 地址，或使用本机已配置的 SSH 工作区。");
             };
-            FormClosed+=(s,e)=>{closing=true;if(frontend!=null)frontend.Dispose();if(ssh!=null)ssh.Dispose();};
+            FormClosed+=(s,e)=>{closing=true;ReleaseLink();if(frontend!=null)frontend.Dispose();if(ssh!=null)ssh.Dispose();};
         }
         void ConnectionSettings() {
+            if(ssh!=null && view.Visible){ConfigureSsh();return;}
             ShowConnection(sshProfilePath==null ? "输入 LabCompute 服务地址。" : "使用已配置的 SSH 身份连接实验室服务器。");
         }
         void SshDisconnected() {
             if(closing || connecting) return;
             server=null;
-            CancelAi();
+            ReleaseLink();CancelAi();
             foreach(Form tool in OwnedForms) tool.Close();
             if(frontend!=null) {frontend.Dispose();frontend=null;}
             view.Dispose();
@@ -141,9 +217,7 @@ namespace LabCompute.Desktop {
                 if(sshProfilePath==null) Text="LabCompute · "+candidate.Authority+" · 连接中";
                 if(sshProfilePath!=null) {
                     if(ssh==null) {
-                        ssh=new SshWorkspace(sshProfilePath,this);
-                        ssh.Disconnected+=SshDisconnected;
-                        storage=Path.Combine(storage,"SSH",ssh.ProfileId);
+                        PrepareSsh(new SshWorkspace(sshProfilePath,this));
                     }
                     address.Text=ssh.Destination;
                     Text="LabCompute · "+ssh.Name+" · 连接中";
@@ -208,7 +282,8 @@ namespace LabCompute.Desktop {
             try {
                 var environment=view.CoreWebView2.Environment;
                 bool notebook=destination.Host=="localhost" && destination.Scheme=="http" && destination.Query.StartsWith("?token=",StringComparison.Ordinal);
-                if(notebook) {
+                bool privateTool=notebook || (destination.IsLoopback && network.Forward && destination.Port==network.BrowserPort);
+                if(privateTool) {
                     var options=environment.CreateCoreWebView2ControllerOptions();
                     options.IsInPrivateModeEnabled=true;
                     options.ProfileName="Notebook"+Guid.NewGuid().ToString("N");
@@ -216,8 +291,8 @@ namespace LabCompute.Desktop {
                 } else await tool.EnsureCoreWebView2Async(environment);
                 Configure(tool.CoreWebView2);
                 tool.CoreWebView2.NavigationStarting+=(s,e)=>{ var next=SafeDestination(e.Uri);
-                    if(next==null || (notebook && next.Authority!=destination.Authority))e.Cancel=true; };
-                tool.CoreWebView2.NewWindowRequested+=(s,e)=>{e.Handled=true;Uri u=SafeDestination(e.Uri);if(!notebook&&e.IsUserInitiated&&u!=null)OpenTool(u);};
+                    if(next==null || (privateTool && next.Authority!=destination.Authority))e.Cancel=true; };
+                tool.CoreWebView2.NewWindowRequested+=(s,e)=>{e.Handled=true;Uri u=SafeDestination(e.Uri);if(!privateTool&&e.IsUserInitiated&&u!=null)OpenTool(u);};
                 tool.CoreWebView2.Navigate(destination.AbsoluteUri);
             } catch(Exception ex) { if(!panel.IsDisposed){ MessageBox.Show(panel,ex.Message,"LabCompute"); panel.Close(); } }
         }

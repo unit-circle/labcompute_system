@@ -83,6 +83,17 @@ class DesktopEditorWindowTest {
         })()");
         await Wait("installed frontend and remote API",()=>Visible("window.desktopAssetCheck === true"));
         await Enter("first");
+        var core=view.CoreWebView2;
+        await core.ExecuteScriptAsync("(async()=>{const m=await import('/ide-assets/editor.js');const e=m.editor.getEditors()[0];window.qaModel=e.getModel();window.qaOriginal=qaModel.getValue();e.setPosition(qaModel.getPositionAt(qaModel.getValueLength()));e.focus()})()");
+        await Wait("ready for keyboard",()=>Visible("window.qaModel"));
+        await core.CallDevToolsProtocolMethodAsync("Input.insertText","{\"text\":\"p\"}");
+        await core.CallDevToolsProtocolMethodAsync("Input.insertText","{\"text\":\"r\"}");
+        await Wait("automatic print suggestion",()=>Visible("document.querySelector('.suggest-widget.visible')?.innerText.includes('print')"));
+        await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent","{\"type\":\"rawKeyDown\",\"key\":\"Tab\",\"code\":\"Tab\",\"windowsVirtualKeyCode\":9}");
+        await core.CallDevToolsProtocolMethodAsync("Input.dispatchKeyEvent","{\"type\":\"keyUp\",\"key\":\"Tab\",\"code\":\"Tab\",\"windowsVirtualKeyCode\":9}");
+        await Wait("Tab inserts print",()=>Visible("qaModel.getValue().endsWith('print')"));
+        await core.ExecuteScriptAsync("qaModel.setValue(qaOriginal)");
+
         var screenshot=Environment.GetEnvironmentVariable("LABCOMPUTE_EDITOR_SCREENSHOT");
         if(!String.IsNullOrEmpty(screenshot)){
             await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('[data-file-path=\"kinematics.py\"]').click()");
@@ -98,6 +109,8 @@ class DesktopEditorWindowTest {
         }
         var dialog=await Settings("nativefirst");
         var key=Field<TextBox>(dialog,"key");
+        All(dialog).OfType<Button>().Single(x=>x.Text=="测试 API 补全").PerformClick();
+        await Wait("API test requires a personal key",()=>Task.FromResult(All(dialog).OfType<Label>().Any(x=>x.Text=="请填写模型 ID 和个人 API Key。")));
         if(key.Text.Length!=0||!key.UseSystemPasswordChar)throw new Exception("Key masking or initial state");
         Field<TextBox>(dialog,"model").Text="native-qa-personal-model";
         All(dialog).OfType<Button>().Single(x=>x.Text=="保存").PerformClick();
@@ -121,6 +134,8 @@ class DesktopEditorWindowTest {
             if(!server.IsLoopback||!Directory.Exists(args[0]))throw new Exception("Expected an isolated loopback profile");
             Application.EnableVisualStyles();Application.SetCompatibleTextRenderingDefault(false);
             var app=Assembly.LoadFrom(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"LabCompute.exe"));
+            var target=app.GetCustomAttribute<System.Runtime.Versioning.TargetFrameworkAttribute>();
+            if(target==null || target.FrameworkName!=".NETFramework,Version=v4.8")throw new Exception("Desktop entry point must select the modern Windows TLS defaults");
             window=(Form)Activator.CreateInstance(app.GetType("LabCompute.Desktop.Workspace",true),true);
             var storage=window.GetType().GetField("storage",BindingFlags.Instance|BindingFlags.NonPublic);
             storage.SetValue(window,args[0]);File.WriteAllText(Path.Combine(args[0],"server.txt"),server.AbsoluteUri);

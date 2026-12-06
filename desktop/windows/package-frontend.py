@@ -29,8 +29,9 @@ def inputs():
     files = {name: ROOT / name for name in live | SHARED}
 
     for name in sections['desktop/brands/'].split():
-        if Path(name).suffix in {'.ico', '.png', '.webp', '.svg'}:
+        if Path(name).suffix in {'.ico', '.jpg', '.png', '.webp', '.svg'}:
             files['package-icons/' + name] = ROOT / 'desktop' / 'brands' / name
+    files['package-icons/SOURCES.md'] = ROOT / 'desktop' / 'brands' / 'SOURCES.md'
     dist = IDE / 'dist'
     for name in sections['desktop/ide/dist/'].split():
         files['ide-assets/' + name] = dist / name

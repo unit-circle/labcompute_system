@@ -5,6 +5,7 @@ import {projectsView,projectCards,filesView,cover,kindName,projectAction,parentP
 import {openEditor,renderLiveEditor,editorInput,editorAction,editorPath,dirty,clearDraft} from './live-editor.js';
 import {resourceView,refreshResources,jobsView,jupyterView,computeAction,dashboardMetrics} from './live-compute.js';
 import {packageView,galleryView,assetsAction} from './live-assets.js';
+import {refreshPerformance} from './live-performance.js';
 import {opsView,accountsView,adminAction,refreshNetwork} from './live-admin.js';
 
 const shell=document.querySelector('#shell');
@@ -51,9 +52,10 @@ function decorate(){
   document.querySelector('#skip-main').textContent=t('跳至主要内容','Skip to content');paint();mountArt(shell);
 }
 function login(message='',offline=false){
+  window.chrome?.webview?.postMessage({type:'project-link-close'});
   clearTimeout(poll);ctx=null;request?.abort();closeModal();clearDraft();menu=false;document.body.classList.remove('menu-open');
   shell.removeAttribute('aria-busy');document.title='LabCompute · '+t('登录','Sign in');
-  shell.innerHTML='<main id="main" class="live-login"><div class="login-top">'+logo()+controls()+'</div><div class="live-login-wrap"><div class="login-illustration"><canvas data-art="turbine" data-feature aria-hidden="true"></canvas></div><section class="live-card login-form"><h1>'+t('登录工作区','Sign in')+'</h1>'+
+  shell.innerHTML='<main id="main" class="live-login"><div class="login-top">'+logo()+controls()+'</div><div class="live-login-wrap"><figure class="login-photo"><img src="/package-icons/franka-login.jpg" alt="Franka Emika"><figcaption>Franka Emika <small>Ims · CC BY-SA 4.0</small></figcaption></figure><section class="live-card login-form"><h1>'+t('登录工作区','Sign in')+'</h1>'+
     (offline?errorBox(message)+btn('connect-retry',t('重新连接','Reconnect')):'<form id="login-form">'+field(t('账号','Username'),input('username','','text','required autocomplete="username" autofocus'))+
       field(t('密码','Password'),input('password','','password','required autocomplete="current-password"'))+
       '<p class="live-problem" role="alert" '+(message?'':'hidden')+'>'+esc(message)+'</p><button type="submit" class="btn primary">'+t('登录','Sign in')+'</button></form>'+(canSetup?'<div class="setup-entry">'+btn('setup',t('创建首位群主','Create first owner'))+'</div>':''))+
@@ -86,10 +88,10 @@ async function dashboard(c){
     '<div class="sectionhead"><h2>'+t('工作区入口','Workspace tools')+'</h2></div><div class="live-shortcuts">'+
     [['resources',t('查看项目的 CPU、内存和 GPU 使用情况','Inspect project CPU, memory and GPU usage')],['packages',t('导入安装包或选用共享版本','Import distributions or select shared versions')],['gallery',t('选择或上传项目封面','Choose or upload project covers')]].map(([k,desc])=>'<a class="live-card" href="'+hashLink(k)+'"><span class="live-icon">'+views[k][2]+'</span><h3>'+esc(t(...views[k]))+'</h3><p>'+esc(desc)+'</p></a>').join('')+'</div>';
 }
-const tabs=()=>[['files',t('文件','Files')],['env',t('环境与软件包','Environment & packages')],['jobs',t('训练与日志','Jobs & logs')],['jupyter','JupyterLab'],['resources',t('资源占用','Resource usage')]];
+const tabs=()=>[['files',t('文件','Files')],['env',t('环境与软件包','Environment & packages')],['jobs',t('训练与日志','Jobs & logs')],['terminal',t('项目终端','Terminal')],['jupyter','JupyterLab'],['resources',t('资源占用','Resource usage')]];
 async function projectView(c){
   const p=c.project,tab=c.route.p.get('tab')??'files',dir=c.route.p.get('dir')??'';
-  const renderTab=()=>tab==='env'?packageView(c,p):tab==='jobs'?jobsView(p,c.signal):tab==='jupyter'?jupyterView(p,c.signal):tab==='resources'?resourceView(c):filesView(p,dir,c.signal);
+  const renderTab=()=>tab==='env'?packageView(c,p):tab==='jobs'?jobsView(p,c.signal):tab==='terminal'?jupyterView(p,c.signal,true):tab==='jupyter'?jupyterView(p,c.signal):tab==='resources'?resourceView(c):filesView(p,dir,c.signal);
   let panel;
   try{panel=await renderTab()}catch(e){c.signal.throwIfAborted();panel=errorBox(e.message)+btn('refresh',t('重试','Retry'))}
   return '<a class="backlink" href="#projects">← '+t('我的项目','My projects')+'</a>'+title(p.name,p.display_path??p.path??'',btn('project-settings',t('项目设置','Project settings'))+btn('project-cover',t('更换封面','Change cover')))+
@@ -101,13 +103,14 @@ function planPoll(c){
   clearTimeout(poll);
   const home=c.route.view==='home';
   const network=c.route.view==='ops'&&Boolean(shell.querySelector('[data-action="ops-network-refresh"]'));
-  const watch=network||home||c.route.view==='resources'||c.route.view==='project'&&['jobs','jupyter','resources'].includes(c.route.p.get('tab'));
+  const performance=c.route.view==='ops'&&Boolean(shell.querySelector('[data-performance]'));
+  const watch=performance||network||home||c.route.view==='resources'||c.route.view==='project'&&['jobs','jupyter','resources'].includes(c.route.p.get('tab'));
   if(!watch)return;
   poll=setTimeout(async ()=>{
     if(ctx!==c)return;
     if(document.hidden||modalActive()){planPoll(c);return}
-    if(network){
-      await refreshNetwork(c);
+    if(network||performance){
+      await Promise.all([performance&&refreshPerformance(c),network&&refreshNetwork(c)]);
       if(ctx===c&&!c.signal.aborted)planPoll(c);
       return;
     }
@@ -121,7 +124,7 @@ function planPoll(c){
       await dashboardMetrics(c);
       if(ctx===c&&!c.signal.aborted)planPoll(c);
     }else void loadRoute(true);
-  },network?5000:15000);
+  },performance?1000:network?5000:15000);
 }
 async function loadRoute(quiet=false){
   if(!user)return;
@@ -170,6 +173,7 @@ async function loadRoute(quiet=false){
     if(restoreDetails)shell.querySelectorAll('details').forEach((el,i)=>{if(i<restoreDetails.length)el.open=restoreDetails[i]});
     if(route.view==='project'){try{sessionStorage.setItem('labcompute.last-project.'+user.id,c.project.id)}catch{}}
     if(route.view==='home')void dashboardMetrics(c);
+    if(route.view==='ops')void refreshPerformance(c);
     planPoll(c);
   }catch(e){
     if(signal.aborted||run!==serial||!user)return;

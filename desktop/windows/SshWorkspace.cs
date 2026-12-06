@@ -46,7 +46,7 @@ namespace LabCompute.Desktop {
             child=new SshWorkspace(profile,ui,port,socket);
             notebooks[socket]=child;
             try {await child.Connect(); return port;}
-            catch {child.Dispose();notebooks.Remove(socket);throw;}
+            catch {child.Dispose();SshWorkspace current;if(notebooks.TryGetValue(socket,out current)&&current==child)notebooks.Remove(socket);throw;}
         }
         bool disposed;
         public event Action Disconnected;
@@ -54,6 +54,12 @@ namespace LabCompute.Desktop {
         public SshWorkspace(string path, ISynchronizeInvoke ui) {
             this.ui=ui;
             profile=new JavaScriptSerializer().Deserialize<Profile>(File.ReadAllText(path));
+            Validate(profile);
+        }
+        public SshWorkspace(Profile profile,ISynchronizeInvoke ui){
+            Validate(profile);this.profile=profile;this.ui=ui;
+        }
+        internal static void Validate(Profile profile){
             if(profile==null || !Regex.IsMatch(profile.host??"", @"\A[a-zA-Z0-9][a-zA-Z0-9.-]{0,252}\z") ||
                 !Regex.IsMatch(profile.user??"", @"\A[a-zA-Z0-9_][a-zA-Z0-9._-]{0,63}\z") ||
                 !Port(profile.port) || !Port(profile.localPort) || !Port(profile.remotePort) ||
@@ -137,9 +143,12 @@ namespace LabCompute.Desktop {
                 throw;
             }
         }
-        public void Stop() {
+        public void CloseNotebooks(){
             foreach(var notebook in notebooks.Values)notebook.Dispose();
             notebooks.Clear();
+        }
+        public void Stop() {
+            CloseNotebooks();
             var child=tunnel;
             tunnel=null;
             if(child==null) return;

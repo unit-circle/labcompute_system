@@ -65,6 +65,10 @@ namespace LabCompute.Desktop {
                 string payload=e.WebMessageAsJson;if(payload.Length>32000)return;
                 var msg=codec.DeserializeObject(payload);
                 type=Completion.Field(msg,"type") as string;id=Completion.Field(msg,"id") as string;
+                if(type=="project-link-close"){
+                    ReleaseLink();if(ssh!=null)ssh.CloseNotebooks();
+                    foreach(Form tool in OwnedForms)tool.Close();return;
+                }
                 if(type=="ai-settings"){await EditAi();return;}
                 if(type=="ai-onboarding"){
                     var claimed=Completion.Field(msg,"account") as string;
@@ -73,9 +77,10 @@ namespace LabCompute.Desktop {
                 }
                 if(String.IsNullOrEmpty(id)||id.Length>120)return;
                 if(type=="notebook-forward"){
-                    if(ssh==null || await Account(origin)==null)throw new InvalidOperationException();
-                    var port=await ssh.NotebookPort(Completion.Field(msg,"socket") as string);
-                    reply(new{type="notebook-port",id=id,port=port});return;
+                    int epoch=linkEpoch;
+                    if(ssh==null || await Account(origin)==null || epoch!=linkEpoch)throw new InvalidOperationException();
+                    var port=await ProjectPort(Completion.Field(msg,"socket") as string,Completion.Field(msg,"token") as string);
+                    reply(new{type="notebook-port",id=id,port=port,browserPort=network.Forward?network.BrowserPort:0,mode=network.Mode});return;
                 }
                 if(type=="ai-cancel"){if(id==pendingId)CancelAi();return;}
                 if(type!="ai-complete" && type!="ai-status")return;
@@ -91,7 +96,8 @@ namespace LabCompute.Desktop {
                 if(!settings.Enabled || member==null || memberClaim!=member){reply(new{type="ai-result",id=id,text=""});return;}
                 string prefix=Completion.Field(msg,"prefix") as string,suffix=Completion.Field(msg,"suffix") as string,lang=Completion.Field(msg,"language") as string;
                 if(prefix==null || suffix==null || prefix.Length>3000 || suffix.Length>1000 || lang==null || lang.Length>60)return;
-                if((DateTime.UtcNow-lastCompletion).TotalMilliseconds<550){reply(new{type="ai-result",id=id,text=""});return;}
+                int delay=(int)(550-(DateTime.UtcNow-lastCompletion).TotalMilliseconds);
+                if(delay>0&&delay<=550)await System.Threading.Tasks.Task.Delay(delay,job.Token);
                 var vendor=Vendor.Find(settings.Provider);var key=config.Key(vendor);string model;
                 if(String.IsNullOrEmpty(key)||!settings.Models.TryGetValue(vendor.Id,out model)){reply(new{type="ai-result",id=id,text="",error="请先设置个人 API Key 和模型。"});return;}
                 lastCompletion=DateTime.UtcNow;
@@ -100,8 +106,8 @@ namespace LabCompute.Desktop {
                 if(member==await Account(origin))reply(new{type="ai-result",id=id,text=text});
             }catch(OperationCanceledException){if(type=="ai-complete")reply(new{type="ai-result",id=id,text=""});}
             catch(Exception ex){
-                if(type=="notebook-forward")reply(new{type="notebook-port",id=id,port=0});
-                if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=ex is InvalidOperationException?ex.Message:"无法连接 AI 厂商，请检查网络或个人配置。"});
+                if(type=="notebook-forward")reply(new{type="notebook-port",id=id,port=0,error=ex is System.IO.IOException?ex.Message:"项目转发未建立。请检查服务器版本、项目会话和端口是否被占用。"});
+                if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=Completion.IsTlsFailure(ex)?"TLS":ex is InvalidOperationException?ex.Message:"无法连接 AI 厂商，请检查网络或个人配置。"});
                 if(type=="ai-status")reply(new{type="ai-status",id=id,enabled=false,account=(string)null});
             }finally{if(job!=null){if(job==pendingAi){pendingAi=null;pendingId=null;} job.Dispose();}}
         }

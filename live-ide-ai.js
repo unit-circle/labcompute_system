@@ -28,8 +28,10 @@ export function attachInlineAI(M,account,active,display){
       if(msg.error){
         const code=String(msg.error).match(/\bHTTP\s+([45][0-9]{2})\b/)?.[1];
         let detail=t('请检查个人配置或连接','Check personal settings or connection');
-        if(code==='401'||code==='403')detail=t('检查 API Key 或模型权限','Check API key and model access');
-        if(code==='429')detail=t('检查额度或稍后重试','Check quota or retry later');
+        if(msg.error==='TLS')detail=t('TLS 安全连接失败','TLS negotiation failed');
+        if(code==='401')detail=t('身份验证失败，请核对 API Key','Authentication failed. Check the API key');
+        if(code==='403')detail=t('厂商拒绝访问，请核对账号和模型权限','Access denied. Check account and model permissions');
+        if(code==='402'||code==='429')detail=t('检查额度或稍后重试','Check quota or retry later');
         if(code==='400'||code==='404')detail=t('检查模型 ID 和接口','Check model ID and endpoint');
         display('AI'+(code?' '+code:'')+' · '+detail);
       }
@@ -38,9 +40,9 @@ export function attachInlineAI(M,account,active,display){
     }
   }
   bridge.addEventListener('message',receive);refresh();
-  const provider=M.languages.registerInlineCompletionsProvider({scheme:'labcompute',pattern:'**/*'},{
+  const provider=M.languages.registerInlineCompletionsProvider({scheme:'labcompute'},{
     async provideInlineCompletions(model,position,context,token){
-      if(!enabled||disposed||token.isCancellationRequested||model!==active())return {items:[]};
+      if(!enabled||disposed||context.selectedSuggestionInfo||token.isCancellationRequested||model!==active())return {items:[]};
       const id=crypto.randomUUID(),version=model.getVersionId();
       const text=await new Promise(resolve=>{
         const item={resolve,sent:false};pending.set(id,item);
@@ -53,7 +55,7 @@ export function attachInlineAI(M,account,active,display){
           if(!prefix.trim()){settle(id);return}
           item.sent=true;item.timer=setTimeout(()=>settle(id,'',true),20000);
           bridge.postMessage({type:'ai-complete',id,account,language:model.getLanguageId(),prefix,suffix});
-        },650);
+        },350);
       });
       return {items:text&&enabled&&!token.isCancellationRequested&&model===active()&&version===model.getVersionId()
         ?[{insertText:text,range:M.Range.fromPositions(position,position)}]:[]};
