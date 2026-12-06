@@ -8,6 +8,9 @@ export const endpoint = (path, query={}) => {
   return '/api'+path+(params.size?'?'+params:'');
 };
 const messages={
+  "Power confirmation failed. Verify the owner confirmation password or contact the host operator.": "电源授权验证失败。请核对启用电源控制时设置的密码。若密码无误，请联系主机管理员检查授权服务。",
+  "Power controls are disabled.": "服务器尚未启用电源控制。",
+  "Enter the exact hostname to confirm.": "主机名不匹配，请输入上方显示的完整主机名。",
   "Invalid credentials": "账号或密码不正确。",
   "Sign in required": "请重新登录。",
   "Current password is incorrect": "当前密码不正确。",

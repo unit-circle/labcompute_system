@@ -194,9 +194,24 @@ export async function adminAction(action,id,el,{refresh}){
   }
   if(action.startsWith('ops-')){
     const operation=el.dataset.operation,power=action==='ops-power';
+    const needsPassword=power&&el.dataset.proof==='1';
     const path=power?'/ops/power/'+operation:'/ops/'+(action==='ops-service'?'services':'containers')+'/'+encodeURIComponent(id)+'/'+operation;
-    modal({name:el.textContent,fields:(power?'<p>'+t('此操作会中断整台服务器上的任务、SSH 连接和 Jupyter 会话。','This interrupts jobs, SSH connections, and Jupyter sessions on the entire server.')+'</p>':'')+'<p class="mono">'+esc(id)+'</p>'+(power?field(t('输入主机名确认','Enter the hostname to confirm'),input('confirm','','text','required autocomplete="off"')):''),
-      submit:el.textContent,onSave:async f=>{if(power&&val(f,'confirm')!==id)throw Error(t('主机名不匹配。','The hostname does not match.'));
-        await api(path,{method:'POST',body:power?{confirm:id,...(el.dataset.proof==='1'?{password:val(f,'password')}:{})}:undefined});toast(t('操作已提交','Operation submitted'));await refresh()}});
+    const fields=(power?'<p>'+t('此操作会中断整台服务器上的任务、SSH 连接和 Jupyter 会话。','This interrupts jobs, SSH connections, and Jupyter sessions on the entire server.')+'</p>':'')+
+      '<p class="mono">'+esc(id)+'</p>'+
+      (power?field(t('输入主机名确认','Enter the hostname to confirm'),input('confirm','','text','required autocomplete="off"')):'')+
+      (needsPassword?field(t('群主电源确认密码','Owner power confirmation password'),input('password','','password','required maxlength="512" autocomplete="off" aria-describedby="power-password-help"'))+
+        '<p id="power-password-help">'+t('请输入启用服务器电源授权时设置的密码。','Enter the password set when host power control was enabled.')+'</p>':'');
+    modal({name:el.textContent,fields,submit:el.textContent,
+      init:(_dialog,form)=>{if(power)form.noValidate=true},
+      onSave:async f=>{
+        if(power&&val(f,'confirm')!==id)throw Error(t('主机名不匹配，请输入上方显示的完整主机名。','Enter the exact hostname shown above.'));
+        const body=power?{confirm:id}:undefined;
+        if(needsPassword){
+          body.password=val(f,'password');
+          if(!body.password)throw Error(t('请输入群主电源确认密码。','Enter the owner power confirmation password.'));
+        }
+        await api(path,{method:'POST',body});
+        toast(t('操作已提交','Operation submitted'));await refresh();
+      }});
   }
 }
