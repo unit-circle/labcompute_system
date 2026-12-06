@@ -1,4 +1,4 @@
-import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,empty,field,input,select,val,humanBytes,modal,toast,external} from './live-base.js';
+import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,empty,field,input,select,val,humanBytes,modal,toast,external,canManageLab} from './live-base.js';
 import {computeAction} from './live-compute.js';
 import {packageMark} from './package-marks.js';
 
@@ -43,7 +43,7 @@ function archiveGroups(packages,selected,canSelect,user){
       items.map(p=>'<div data-archive="'+esc(p.id)+'" '+(p.id===current.id?'':'hidden')+'><small>'+humanBytes(p.size)+'</small><div class="actions">'+
         '<a class="btn" href="'+esc(endpoint('/packages/'+encodeURIComponent(p.id)+'/download'))+'" download>'+t('下载文件','Download')+'</a>'+
         (selected.has(p.id)?btn('pkg-remove',t('取消选用','Deselect'),p.id):canSelect?btn('pkg-select',t('选用此版本','Use this version'),p.id,false,p.project_id?'data-private-project="'+esc(p.project_id)+'"':''):'')+
-        (user.role!=='member'||p.scope==='project'?btn('pkg-delete',t('删除此版本','Delete this version'),p.id,false,'data-filename="'+esc(p.filename)+'"'):'')+'</div></div>').join('')+'</article>';
+        (canManageLab(user)||p.scope==='project'?btn('pkg-delete',t('删除此版本','Delete this version'),p.id,false,'data-filename="'+esc(p.filename)+'"'):'')+'</div></div>').join('')+'</article>';
   }).join('');
 }
 export async function packageView(ctx,project){
@@ -51,6 +51,8 @@ export async function packageView(ctx,project){
   const target=project?.id??route.p.get('target')??'';
   const catalog=project?null:await runtimeCatalog(signal);
   const chosen=route.p.get('runtime')||catalog?.default||'default';
+  // Read task state first so a transfer finishing during the archive listing is refreshed.
+  try{ctx.transferSnapshot=await api('/packages/transfers',{signal})}catch(e){if(signal.aborted||e.status===401)throw e}
   const [response,inventory]=await Promise.all([
     api('/packages',{query:optionalProject(target),signal}),
     project?api(projectPath(project.id)+'/environment',{signal}).catch(error=>{if(signal?.aborted||error.status===401)throw error;return null}):api('/runtimes/'+encodeURIComponent(chosen)+'/packages',{signal}).catch(error=>{if(signal?.aborted||error.status===401)throw error;return null})
@@ -62,13 +64,16 @@ export async function packageView(ctx,project){
     unavailable:t('服务器暂时无法读取解释器配置或镜像。','The server cannot read the runtime configuration or image.')
   }[project?.runtime_status];
   const selected=new Set(response.selected??[]),packages=(response.packages??[]).filter(item=>target||item.scope==='shared');
-  const actions='<div class="actions">'+(project?btn('pkg-runtime',t('切换解释器','Switch interpreter')):'')+(!target&&user.role!=='member'?btn('pkg-shared-command',t('公共库命令行安装','Install to shared library'),'',false):btn('pkg-terminal',t('项目命令行安装','Project terminal'),target))+btn('pkg-import',t('添加软件包','Add package'),target,true)+'</div>';
+  const manager=canManageLab(user),hasProject=Boolean(project||projects.length);
+  const commandButton=!target&&manager?btn('pkg-shared-command',t('公共库命令行安装','Install to shared library')):hasProject?btn('pkg-terminal',t('项目命令行安装','Project terminal'),target):'';
+  const actions='<div class="actions">'+(project?btn('pkg-runtime',t('切换解释器','Switch interpreter')):'')+commandButton+(manager||hasProject?btn('pkg-import',manager?t('添加软件包','Add package'):t('添加到我的项目','Add to my project'),target,true):'')+'</div>';
   const heading=project?'<div class="sectionhead"><h2>'+t('环境与软件包','Environment & packages')+'</h2>'+actions+'</div>':title(t('软件包','Packages'),t('导入新的发行包，或选用已保存的版本。','Import a distribution or reuse a saved version.'),actions);
   const selectTarget=project?'':'<div class="live-filters">'+field(t('查看范围','Show packages for'),select('catalog-target',[['',shared()],...projects.map(p=>[p.id,p.name])],target,'data-change="catalog-target"'))+'</div>';
   const serverPackages=project?'':'<section class="live-card">'+field(t('服务器已安装的解释器','Installed server interpreters'),select('catalog-runtime',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),chosen,'data-change="catalog-runtime"'))+installedPanel(inventory)+'</section><h3>'+t('可选安装包','Available archives')+'</h3>';
   const usage=response.storage;
   const capacity=usage?.quota?'<p class="live-hint">'+t('公共库已用','Shared library usage')+' <strong>'+humanBytes(usage.bytes)+' / '+humanBytes(usage.quota)+'</strong> · '+t('磁盘可用','Free disk space')+' '+humanBytes(usage.free)+'</p>':'';
-  return heading+serverPackages+selectTarget+capacity+(runtimeWarning?'<p class="live-problem" role="status">'+esc(runtimeWarning)+'</p>':'')+
+  const transfers='<section class="live-card transfer-panel" data-transfers data-project="'+esc(target||'')+'" hidden><h2>'+t('我的下载任务','My downloads')+'</h2><p data-transfer-error role="status" hidden></p><div data-job-list></div></section>';
+  return heading+transfers+serverPackages+selectTarget+capacity+(runtimeWarning?'<p class="live-problem" role="status">'+esc(runtimeWarning)+'</p>':'')+
     (project?'<dl class="live-facts"><div><dt>'+t('Python 解释器','Python interpreter')+'</dt><dd>'+esc(interpreterText)+'</dd></div><div><dt>'+t('项目环境','Project environment')+'</dt><dd>'+esc(Object.entries(project.env??{}).map(([k,v])=>k+' '+v).join(' · ')||t('尚未选择软件包','No packages selected'))+'</dd></div></dl>'+installedPanel(inventory)+'<h3>'+t('可选安装包','Available archives')+'</h3>':'')+
     (packages.length?'<div class="live-sectionhead"><label class="filterbox"><input type="search" data-filter="packages" placeholder="'+t('搜索软件包或文件名','Search package or filename')+'"></label></div><div class="live-list" id="packages-list">'+archiveGroups(packages,selected,projects.length||project,user)+'</div><p hidden data-none="packages">'+t('没有匹配的软件包','No matching packages')+'</p>':empty(t('这个范围内还没有安装包。','There are no packages in this scope.')));
 }
@@ -87,7 +92,7 @@ function adaptForm(f){
 function projectPick(projects,id){return field(t('目标项目','Target project'),select('project_id',projects.map(p=>[p.id,p.name]),id,'required'))}
 export async function assetsAction(k,id,ctx,privateProjectId){
   const {user,projects,project,route,refresh,navigate}=ctx;
-  const admin=user.role==='owner'||user.role==='admin',preferred=project?.id??route.p.get('target')??'';
+  const admin=canManageLab(user),preferred=project?.id??route.p.get('target')??'';
   if(k==='pkg-delete'){
     const filename=document.querySelector('[data-action="pkg-delete"][data-id="'+CSS.escape(id)+'"]')?.dataset.filename??'';
     modal({name:t('删除软件包版本','Delete package version'),fields:'<p>'+esc(filename)+'</p>',submit:t('确认删除此版本','Delete this version'),onSave:async()=>{
@@ -99,9 +104,9 @@ export async function assetsAction(k,id,ctx,privateProjectId){
       field(t('安装命令','Install command'),input('command','','text','placeholder="pip install numpy==2.2.6" required maxlength="512" spellcheck="false"'))+
       '<p class="live-hint">'+t('支持 pip install 和 pip download，可同时输入多个包名，或用 == 指定版本。成员可在项目中选用该版本。系统会按服务器 Python 解析并下载兼容依赖。','Use pip install or pip download with one or more names. Pin versions with ==. Members can select it in their project. Compatible dependencies are included.')+'</p>',
       submit:t('下载到公共库','Download to shared library'),onSave:async f=>{
-        try{await api('/packages/command',{method:'POST',body:{command:val(f,'command').trim()}})}
+        try{await api('/packages/transfers/command',{method:'POST',body:{command:val(f,'command').trim()}})}
         catch(e){if(e.status===404)throw Error(t('服务器未提供公共库命令接口，请更新 Ubuntu 服务端再重试。','Update the Ubuntu backend to enable shared library commands.'));throw e}
-        toast(t('软件包已加入公共库','Package added to shared library'));await refresh();
+        toast(t('下载已开始，可在“我的下载任务”查看进度','Download started. See My downloads for progress.'));await refresh();
       }});return;
   }
   if(k==='pkg-terminal'){
@@ -133,7 +138,12 @@ export async function assetsAction(k,id,ctx,privateProjectId){
     modal({name:t('添加软件包','Add package'),fields,submit:t('导入安装包','Import distribution'),init:(_d,f)=>adaptForm(f),onChange:adaptForm,onSave:async f=>{
       const scope=val(f,'scope')||'project',project_id=scope==='project'?val(f,'project_id'):undefined;
       let result;
-      if(val(f,'source')==='url')result=await api('/packages/import',{method:'POST',body:{url:val(f,'url').trim(),scope,project_id}});
+      if(val(f,'source')==='url'){
+        await api('/packages/transfers/import',{method:'POST',body:{url:val(f,'url').trim(),scope,project_id}});
+        toast(t('已开始下载','Download started'));
+        if(!project&&preferred!==(project_id||''))navigate('packages',project_id?{target:project_id}:{});else await refresh();
+        return;
+      }
       else{const file=f.elements.archive.files[0];if(!file)throw Error(t('请选择安装包。','Choose a distribution file.'));
         result=await api('/packages/upload',{method:'POST',query:{scope,project_id,filename:file.name},raw:file})}
       if(result.selection_changed){
@@ -185,8 +195,8 @@ export async function assetsAction(k,id,ctx,privateProjectId){
 export async function galleryView(ctx){
   const {user,route,projects,signal}=ctx,target=route.p.get('target')??'',response=await api('/gallery',{query:optionalProject(target),signal});
   const images=(response.images??[]).filter(item=>target||item.scope==='shared');
-  return title(t('图片库','Image library'),t('为项目选择公共图片或保存自己的封面。','Choose a shared image or store a private project cover.'),btn('gallery-upload',t('添加图片','Add image'),'',true))+
+  return title(t('图片库','Image library'),t('为项目选择公共图片或保存自己的封面。','Choose a shared image or store a private project cover.'),canManageLab(user)||projects.length?btn('gallery-upload',canManageLab(user)?t('添加图片','Add image'):t('添加项目封面','Add project cover'),'',true):'')+
     '<div class="live-filters">'+field(t('查看范围','Show images for'),select('gallery-target',[['',t('公共图库','Shared gallery')],...projects.map(p=>[p.id,p.name])],target,'data-change="gallery-target"'))+'</div>'+
     (images?.length?'<div class="live-tiles">'+images.map(i=>'<article class="live-card cover-tile"><img loading="lazy" alt="" src="'+esc(imageUrl(i))+'"><div><h3>'+esc(i.label)+'</h3><p>'+esc(i.scope==='shared'?t('公共图片','Shared image'):privateScope())+'</p>'+
-      ((i.scope==='shared'?user.role!=='member':projects.some(p=>p.id===i.project_id))?'<div class="actions">'+btn('gallery-edit',t('重命名','Rename'),i.id)+btn('gallery-remove',t('移除','Remove'),i.id)+'</div>':'')+'</div></article>').join('')+'</div>':empty(t('这个范围内还没有图片。','There are no images in this scope.')));
+      ((i.scope==='shared'?canManageLab(user):projects.some(p=>p.id===i.project_id))?'<div class="actions">'+btn('gallery-edit',t('重命名','Rename'),i.id)+btn('gallery-remove',t('移除','Remove'),i.id)+'</div>':'')+'</div></article>').join('')+'</div>':empty(t('这个范围内还没有图片。','There are no images in this scope.')));
 }

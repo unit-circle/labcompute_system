@@ -111,15 +111,16 @@ def init_assets(core):
             db.execute("ALTER TABLE resolved_environments ADD COLUMN runtime_fingerprint TEXT NOT NULL DEFAULT ''")
 
 
-def authorize(db, uid, scope, project_id):
-    actor=db.execute('SELECT role FROM users WHERE id=? AND enabled=1 AND deleting=0',(uid,)).fetchone()
-    if not actor:
+def authorize(db, uid, scope, project_id, *, account_created=None):
+    actor=db.execute('SELECT role,created FROM users WHERE id=? AND enabled=1 AND deleting=0',(uid,)).fetchone()
+    if not actor or (account_created is not None and actor['created'] != account_created):
         raise HTTPException(401,'Sign in to continue.')
     if scope == 'shared' and project_id is None:
         if actor['role'] not in ('owner','admin'):
             raise HTTPException(403,'Only an administrator can publish to the shared library.')
     elif scope != 'project' or not db.execute('SELECT 1 FROM projects WHERE id=? AND owner=? AND ready=1',(project_id,uid)).fetchone():
         raise HTTPException(404,'Project not found.')
+    return actor['created']
 
 
 def describe(row):
@@ -151,9 +152,9 @@ def accessible_asset(core, uid, kind, ident):
         return row
 
 
-def put(core,uid,scope,project,kind,path,filename,source,label=''):
+def put(core,uid,scope,project,kind,path,filename,source,label='',*,account_created=None):
     with closing(core.connect()) as db:
-        authorize(db,uid,scope,project)
+        authorize(db,uid,scope,project,account_created=account_created)
     if not filename or len(filename)>240 or '/' in filename or '\\' in filename or any(ord(c)<32 for c in filename):
         raise HTTPException(422,'Invalid filename.')
     if kind=='package':
@@ -170,7 +171,7 @@ def put(core,uid,scope,project,kind,path,filename,source,label=''):
     moved=False
     try:
         with core.transaction() as db:
-            authorize(db,uid,scope,project)
+            authorize(db,uid,scope,project,account_created=account_created)
             if kind == 'package' and source == 'command':
                 previous = db.execute('SELECT * FROM assets WHERE kind=? AND project_id IS ? AND filename=? COLLATE NOCASE',
                                       (kind, project, filename)).fetchone()

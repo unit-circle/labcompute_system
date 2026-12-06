@@ -37,7 +37,7 @@ class VerifiedHTTPS(http.client.HTTPSConnection):
             raise
 
 
-def fetch_archive(url: str, output: Path, limit: int, *, accept='*/*'):
+def fetch_archive(url: str, output: Path, limit: int, *, accept='*/*', progress=None, on_filename=None):
     deadline=time.monotonic()+1800
     def timeout():
         remaining=deadline-time.monotonic()
@@ -83,10 +83,15 @@ def fetch_archive(url: str, output: Path, limit: int, *, accept='*/*'):
                 meta = email.message.Message()
                 meta['Content-Disposition'] = res.getheader('Content-Disposition', '')
                 name = meta.get_filename() or unquote(parts.path.rsplit('/', 1)[-1])
+                if on_filename and name and len(name)<=240 and not any(c in '/\\' or ord(c)<32 for c in name):
+                    on_filename(name)
                 length = res.getheader('Content-Length')
                 if length and (len(length)>20 or not length.isascii() or not length.isdecimal() or int(length) > limit):
                     raise HTTPException(413, 'Archive exceeds the size limit or has an invalid length.')
                 total=0
+                expected_size=int(length) if length else None
+                if progress:
+                    progress(0, expected_size)
                 with output.open('wb') as dest:
                     while True:
                         read_timeout=timeout()
@@ -100,6 +105,8 @@ def fetch_archive(url: str, output: Path, limit: int, *, accept='*/*'):
                             raise HTTPException(413, 'Archive exceeds the size limit.')
                         timeout()
                         dest.write(chunk)
+                        if progress:
+                            progress(total, expected_size)
                 if not total or length and total != int(length):
                     raise HTTPException(502, 'Archive download was incomplete.')
                 return name

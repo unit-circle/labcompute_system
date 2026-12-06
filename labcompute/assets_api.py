@@ -86,18 +86,19 @@ async def receive(request,scope,project,kind,filename,source,label='',url=None):
     if slots.locked():
         raise HTTPException(429,'Other transfers are in progress. Retry shortly.')
     async with slots:
-        return await _receive(request,scope,project,kind,filename,source,label,url)
+        return await _receive(request.app, actor(request)['id'], scope, project, kind, filename, source,
+                              label, url, stream=request.stream())
 
 
-async def _receive(request,scope,project,kind,filename,source,label,url,command=None):
-    store,uid=core(request),actor(request)['id']
+async def _receive(app,uid,scope,project,kind,filename,source,label,url,command=None,stream=None,job=None):
+    store=app.state.core
     root=assets.storage(store)
-    if time.monotonic() >= getattr(request.app.state,'next_library_cleanup',0):
-        request.app.state.next_library_cleanup=time.monotonic()+3600
-        await run_in_threadpool(assets.collect_idle_libraries,store,request.app.state.compute)
+    if time.monotonic() >= getattr(app.state,'next_library_cleanup',0):
+        app.state.next_library_cleanup=time.monotonic()+3600
+        await run_in_threadpool(assets.collect_idle_libraries,store,app.state.compute)
     with closing(store.connect()) as db:
         db.execute('BEGIN')
-        assets.authorize(db,uid,scope,project)
+        account_created=assets.authorize(db,uid,scope,project,account_created=job.owner[1] if job else None)
         revision, runtime = None, None
         if kind=='package' and scope=='project':
             revision=assets.current_selection_revision(db)
@@ -114,7 +115,7 @@ async def _receive(request,scope,project,kind,filename,source,label,url,command=
         with os.fdopen(fd,'wb') as f:
             if url is None and command is None:
                 size=0
-                async for chunk in request.stream():
+                async for chunk in stream:
                     size+=len(chunk)
                     if size>limit:
                         raise HTTPException(413,'File is too large.')
@@ -129,12 +130,27 @@ async def _receive(request,scope,project,kind,filename,source,label,url,command=
                 existing = db.execute("SELECT * FROM assets WHERE scope='shared' AND kind='package' AND filename=? AND digest=?",
                                       (command.filename, expected)).fetchone()
             if existing and (root/'files'/existing['id']).is_file():
+                if job:
+                    job.phase('reused', command.filename)
                 return {'package':assets.describe(existing),'applied':False,'preparation_error':None}
         if url is not None:
-            filename=await run_in_threadpool(fetch_archive,url,path,limit)
+            callbacks={}
+            if job:
+                job.phase('downloading', filename)
+                callbacks['progress']=job.progress
+                if command is None:
+                    callbacks['on_filename']=lambda name: job.phase('downloading',name,file=name)
+            filename=await run_in_threadpool(fetch_archive,url,path,limit,**callbacks)
         if expected:
+            if job:
+                job.phase('verifying',filename)
             await run_in_threadpool(shared_command.verify, path, expected)
-        record=await run_in_threadpool(assets.put,store,uid,scope,project,kind,path,filename,source,label)
+        if job:
+            job.phase('storing', filename, file=filename)
+        record=await run_in_threadpool(assets.put,store,uid,scope,project,kind,path,filename,source,label,
+                                       account_created=account_created)
+        if job:
+            job.phase('saved', filename)
     except OSError as error:
         if error.errno==28:
             raise HTTPException(507,'Insufficient storage.') from None
@@ -145,6 +161,8 @@ async def _receive(request,scope,project,kind,filename,source,label,url,command=
         return record
     answer={'package':record,'applied':False,'preparation_error':None}
     if scope=='project':
+        if job:
+            job.phase('preparing', filename)
         try:
             await run_in_threadpool(assets.apply_package,store,uid,project,record['id'],started_at_revision=revision,started_runtime=runtime)
             answer['applied']=True
@@ -173,18 +191,70 @@ async def install_shared(request: Request, body: SharedCommand):
     if slots.locked():
         raise HTTPException(429, 'Other transfers are in progress. Retry shortly.')
     async with slots:
-        names = await run_in_threadpool(shared_command.plan, body.command, assets.storage(store)/'tmp')
-        records = []
-        for spec in names:
-            try:
-                result = await _receive(request, 'shared', None, 'package', '', 'command', '', None, spec)
-            except HTTPException as error:
-                if records:
-                    saved = ', '.join(record['filename'] for record in records)
-                    raise HTTPException(error.status_code, f"Saved: {saved}. {spec.name}: {error.detail}") from None
-                raise
-            records.append(result['package'])
-        return {**result, 'packages': records}
+        return await run_command(request.app, uid, body.command)
+
+
+async def run_command(app, uid, command, job=None):
+    options = {}
+    if job:
+        job.phase('resolving')
+        options['on_resolve'] = lambda name: job.phase('resolving', name)
+    names = await run_in_threadpool(shared_command.plan, command, assets.storage(app.state.core)/'tmp', **options)
+    records = []
+    for index, spec in enumerate(names, 1):
+        if job:
+            job.phase('file', spec.filename, file=spec.filename, index=index, count=len(names),
+                      received=0, total=None, speed=0)
+        try:
+            result = await _receive(app, uid, 'shared', None, 'package', spec.filename, 'command', '', None, spec, job=job)
+        except HTTPException as error:
+            if records and not job:
+                saved = ', '.join(record['filename'] for record in records)
+                raise HTTPException(error.status_code, f"Saved: {saved}. {spec.name}: {error.detail}") from None
+            raise
+        records.append(result['package'])
+    return {**result, 'packages': records}
+
+
+def transfer_owner(db, uid):
+    row = db.execute('SELECT created FROM users WHERE id=? AND enabled=1 AND deleting=0', (uid,)).fetchone()
+    if not row:
+        raise HTTPException(401, 'Sign in to continue.')
+    return uid, row['created']
+
+
+@router.get('/packages/transfers')
+async def package_transfers(request: Request):
+    user = actor(request)
+    with closing(core(request).connect()) as db:
+        owner = transfer_owner(db, user['id'])
+        projects = {row[0] for row in db.execute('SELECT id FROM projects WHERE owner=? AND ready=1', (user['id'],))}
+    return {'jobs':request.app.state.transfer_jobs.visible(owner, user['role'] in ('owner','admin'), projects)}
+
+
+@router.post('/packages/transfers/command', status_code=202)
+async def start_command(request: Request, body: SharedCommand):
+    app, uid = request.app, actor(request)['id']
+    with closing(core(request).connect()) as db:
+        owner = uid, assets.authorize(db, uid, 'shared', None)
+    if len(body.command)>512:
+        raise HTTPException(422, 'Command is too long.')
+    shared_command.requirements(body.command)
+    return await app.state.transfer_jobs.start(app.state.asset_transfers, owner, body.command, None,
+                                              lambda job: run_command(app, uid, body.command, job))
+
+
+@router.post('/packages/transfers/import', status_code=202)
+async def start_import(request: Request, body: Import):
+    app, uid = request.app, actor(request)['id']
+    with closing(core(request).connect()) as db:
+        owner = uid, assets.authorize(db, uid, body.scope, body.project_id)
+    async def run(job):
+        job.phase('file', index=1, count=1)
+        result = await _receive(app, uid, body.scope, body.project_id, 'package', '', 'url', '', body.url, job=job)
+        if result['preparation_error']:
+            job.phase('warning', result['preparation_error'])
+    return await app.state.transfer_jobs.start(app.state.asset_transfers, owner, '', body.project_id, run)
 
 
 @router.post('/packages/upload',status_code=201)

@@ -100,6 +100,79 @@ class PortalCase(unittest.TestCase):
 
 
 class TestSharedArchiveCommands(PortalCase):
+    def test_private_link_transfer_progress_and_visibility(self):
+        route='/api/packages/transfers'
+        filename,raw=make_wheel('lc_link')
+        reading,release=threading.Event(),threading.Event()
+        def fetch(url,path,limit,*,progress,on_filename):
+            on_filename(filename)
+            progress(0,len(raw))
+            progress(32,len(raw))
+            reading.set()
+            if not release.wait(8):
+                raise AssertionError('Download check timed out')
+            path.write_bytes(raw)
+            progress(len(raw),len(raw))
+            return filename
+        payload=dict(url='https://example.org/archive?signature=private-test-value',
+                     scope='project', project_id=self.project)
+        self.stranger.call('POST',route+'/import',payload,404)
+        with patch('labcompute.assets_api.fetch_archive',side_effect=fetch):
+            job=self.member.call('POST',route+'/import',payload,202)
+            try:
+                self.assertTrue(reading.wait(5))
+                status=next(j for j in self.member.call('GET',route)['jobs'] if j['id']==job['id'])
+                self.assertEqual((status['received'],status['total'],status['file']),(32,len(raw),filename))
+                self.assertNotIn('private-test-value',json.dumps(status))
+                self.assertNotIn(job['id'],[j['id'] for j in self.admin.call('GET',route)['jobs']])
+            finally:
+                release.set()
+            for _ in range(300):
+                latest=next(j for j in self.member.call('GET',route)['jobs'] if j['id']==job['id'])
+                if latest['state']!='running':
+                    break
+                time.sleep(.05)
+            self.assertEqual(latest['state'],'done')
+
+    def test_background_transfer_reports_bytes_and_partial_failure(self):
+        from fastapi import HTTPException
+        from labcompute.shared_command import Wheel, Version
+        route='/api/packages/transfers'
+        command={'command':'pip install example-one example-two'}
+        self.member.call('POST',route+'/command',command,403)
+        first,raw=make_wheel('lc_progress')
+        wheels=[Wheel(name,Version('1.0'),name,'https://example.org/'+name,hashlib.sha256(raw).hexdigest(),'')
+                for name in (first,'second.whl')]
+        reading,release=threading.Event(),threading.Event()
+        def fetch(url,path,limit,*,progress):
+            if url.endswith('second.whl'):
+                raise HTTPException(502,'Archive host returned HTTP 503')
+            progress(0,None)
+            progress(24,None)
+            reading.set()
+            if not release.wait(8):
+                raise AssertionError('Download check timed out')
+            path.write_bytes(raw)
+            progress(len(raw),None)
+            return first
+        with patch('labcompute.shared_command.plan',return_value=wheels),patch('labcompute.assets_api.fetch_archive',side_effect=fetch):
+            job=self.admin.call('POST',route+'/command',command,202)
+            self.assertTrue(reading.wait(5))
+            try:
+                status=next(j for j in self.admin.call('GET',route)['jobs'] if j['id']==job['id'])
+                self.assertEqual((status['phase'],status['received'],status['total'],status['count']),('downloading',24,None,2))
+                self.assertEqual(self.member.call('GET',route)['jobs'],[])
+            finally:
+                release.set()
+            for _ in range(100):
+                status=next(j for j in self.admin.call('GET',route)['jobs'] if j['id']==job['id'])
+                if status['state']!='running':
+                    break
+                time.sleep(.03)
+            self.assertEqual(status['state'],'failed')
+            self.assertIn('saved',[event[1] for event in status['events']])
+            self.assertIn('HTTP 503',status['events'][-1][2])
+
     def test_shared_install_command_permissions(self):
         self.member.call('POST','/api/packages/command',{'command':'pip install lab-example'},403)
         self.admin.call('POST','/api/packages/command',{'command':'pip install --target=/tmp/elsewhere x'},422)

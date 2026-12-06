@@ -74,7 +74,7 @@ class Wheel:
     metadata_digest: str
 
 
-def plan(command, directory):
+def plan(command, directory, on_resolve=None):
     roots = [Requirement(name + ('==' + version if version else '')) for name, version in requirements(command)]
     order = {tag: rank for rank, tag in enumerate(sys_tags())}
     python_version = '.'.join(map(str, sys.version_info[:3]))
@@ -83,6 +83,8 @@ def plan(command, directory):
 
     @lru_cache(maxsize=128)
     def candidates(name):
+        if on_resolve:
+            on_resolve(name)
         with tempfile.TemporaryDirectory(dir=directory) as tmp:
             path = Path(tmp) / 'index'
             fetch_archive('https://pypi.org/simple/' + quote(name) + '/', path, 32 * 1024**2,

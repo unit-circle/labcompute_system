@@ -1,10 +1,11 @@
 import {prefs,applyAppearance} from './appearance.js';
 import {mountArt} from './art.js';
-import {api,endpoint,projectPath,t,esc,title,btn,link,hashLink,empty,errorBox,field,input,modal,modalActive,closeModal,toast,roleName,controls,paint} from './live-base.js';
+import {api,endpoint,projectPath,t,esc,title,btn,link,hashLink,empty,errorBox,field,input,modal,modalActive,closeModal,toast,roleName,controls,paint,canManageLab} from './live-base.js';
 import {projectsView,projectCards,filesView,cover,kindName,projectAction,parentPath,preferenceLabel} from './live-project.js';
 import {openEditor,renderLiveEditor,editorInput,editorAction,editorPath,dirty,clearDraft} from './live-editor.js';
 import {resourceView,refreshResources,jobsView,jupyterView,computeAction,dashboardMetrics} from './live-compute.js';
 import {packageView,galleryView,assetsAction} from './live-assets.js';
+import {watchTransfers} from './live-transfers.js';
 import {refreshPerformance} from './live-performance.js';
 import {opsView,accountsView,adminAction,refreshNetwork} from './live-admin.js';
 
@@ -40,7 +41,7 @@ function shellFrame(route,content,project){
   const active=route.view==='project'?'projects':route.view;
   const who='<span class="avatar">'+esc(user.id.slice(0,2).toUpperCase())+'</span><span class="identity-info"><strong>'+esc(user.label||user.id)+'</strong><small>'+roleName(user.role)+'</small></span>';
   const navs=['home','projects','resources','packages','gallery'].map(k=>nav(k,active)).join('');
-  const manage=user.role!=='member'?'<nav class="navgroup" aria-label="'+t('实验室管理','Lab management')+'"><span class="navtitle">'+t('实验室管理','Lab management')+'</span>'+nav('accounts',active)+nav('ops',active)+'</nav>':'';
+  const manage=canManageLab(user)?'<nav class="navgroup" aria-label="'+t('实验室管理','Lab management')+'"><span class="navtitle">'+t('实验室管理','Lab management')+'</span>'+nav('accounts',active)+nav('ops',active)+'</nav>':'';
   const label=project?.name??(views[active]?t(...views[active]):t('工作区','Workspace'));
   return '<aside class="sidebar">'+logo()+'<nav class="navgroup" aria-label="'+t('工作空间','Workspace')+'"><span class="navtitle">'+t('工作空间','Workspace')+'</span>'+navs+'</nav>'+manage+
     '<div class="sidebottom"><button type="button" class="identity" data-action="identity">'+who+'</button></div></aside>'+
@@ -136,6 +137,9 @@ async function loadRoute(quiet=false){
   }
   const run=++serial;clearTimeout(poll);request?.abort();request=new AbortController();
   const signal=request.signal,route=currentRoute(),restoreDetails=quiet?[...shell.querySelectorAll('details')].map(x=>x.open):null;
+  if(['ops','accounts'].includes(route.view)&&!canManageLab(user)){
+    history.replaceState(null,'',hashLink('home'));return loadRoute();
+  }
   const routeHash=location.hash;
   const c={user,route,signal,navigate,detectedGpuPreferences,projects:[],project:null,
     refresh:()=>{if(!signal.aborted&&location.hash===routeHash)return refresh()}};
@@ -144,7 +148,6 @@ async function loadRoute(quiet=false){
     shell.setAttribute('aria-busy','true');
   }
   try{
-    if(['ops','accounts'].includes(route.view)&&user.role==='member')throw Error(t('当前账号无权管理实验室。','This account cannot manage the lab.'));
     const projectId=route.p.get('id');
     if(['project','editor'].includes(route.view)){
       if(!projectId)throw Error(t('缺少项目编号。','Missing project ID.'));
@@ -174,6 +177,8 @@ async function loadRoute(quiet=false){
     if(route.view==='project'){try{sessionStorage.setItem('labcompute.last-project.'+user.id,c.project.id)}catch{}}
     if(route.view==='home')void dashboardMetrics(c);
     if(route.view==='ops')void refreshPerformance(c);
+    const transfers=shell.querySelector('[data-transfers]');
+    if(transfers)watchTransfers(c,transfers);
     planPoll(c);
   }catch(e){
     if(signal.aborted||run!==serial||!user)return;
@@ -202,7 +207,7 @@ function searchWorkspace(){
   let projects=ctx?.projects??[];
   const format=query=>{
     const needle=query.trim().toLowerCase(),rows=[...projects.map(p=>[p.name,hashLink('project',{id:p.id})]),
-      ...Object.keys(views).filter(k=>!['ops','accounts'].includes(k)||user.role!=='member').map(k=>[t(...views[k]),hashLink(k)])];
+      ...Object.keys(views).filter(k=>!['ops','accounts'].includes(k)||canManageLab(user)).map(k=>[t(...views[k]),hashLink(k)])];
     return rows.filter(([name])=>name.toLowerCase().includes(needle)).map(([name,url])=>'<a class="search-hit" href="'+esc(url)+'">'+esc(name)+'</a>').join('')||empty(t('没有匹配结果','No matches'));
   };
   modal({name:t('搜索工作区','Search workspace'),fields:field(t('搜索项目或页面','Find a project or page'),input('q','','search','autocomplete="off"'))+'<div class="search-results">'+format('')+'</div>',

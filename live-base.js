@@ -1,6 +1,7 @@
 import {prefs, appearanceControls, paintControls} from './appearance.js';
 
 export const t = (zh,en) => prefs.lang==='en'?en:zh;
+export const canManageLab = user => user?.role==='owner'||user?.role==='admin';
 export const esc = value => String(value??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 export const endpoint = (path, query={}) => {
   const params=new URLSearchParams(Object.entries(query).filter(([,v])=>v!==undefined&&v!==null&&v!==''));

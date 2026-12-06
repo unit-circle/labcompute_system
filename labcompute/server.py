@@ -80,9 +80,14 @@ def create_app(root=None,*,production=None,local_setup=None):
             if ops.POWER_SOCKET.is_socket():
                 import logging
                 logging.getLogger('uvicorn.error').info('Owner power broker readiness: %s', ops.broker_power('probe'))
-            yield
+            try:
+                yield
+            finally:
+                await app.state.transfer_jobs.finish()
     app=FastAPI(title='LabCompute',docs_url=None,redoc_url=None,openapi_url=None,lifespan=lifespan)
     app.state.asset_transfers=asyncio.Semaphore(3)
+    from .transfer_jobs import TransferJobs
+    app.state.transfer_jobs=TransferJobs()
     with workspace_lock(directory):
         store=Core(directory)
         app.state.core=store
