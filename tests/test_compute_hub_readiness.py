@@ -79,6 +79,8 @@ class HubReadinessTest(unittest.IsolatedAsyncioTestCase):
         self.scheduler="RUNNING";self.listener=None;self.queries=0
         self.cancelled=asyncio.Event();self.submitted=asyncio.Event()
         self.module.owns_listener=Mock(side_effect=lambda port,uid:port==PORT and self.listener==uid)
+        s.user=Mock();s.name="project"
+        self.module.revoke_ide_tokens=Mock()
         s.api_token=secrets.token_urlsafe(24)
         s.lc_launch={"id":"work","uid":"project","created_at":"now"}
         s.port=0;s.job_id="123";s.startup_poll_interval=.002
@@ -128,6 +130,38 @@ class HubReadinessTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_running_scheduler_then_callback_then_verified_listener(self):
         await self.check_late_listener()
+
+    async def test_ide_connection_checks_service_and_live_launch_and_limits_scope(self):
+        key = secrets.token_urlsafe()
+        handler = self.module.IDEConnection()
+        handler.get_auth_token = lambda: key
+        s = self.spawner
+        s.ready = True
+        user = Mock()
+        user.name = 'member'
+        user.spawners = {'project': s}
+        user.public_url.return_value = 'https://member.hub.example.org/user/member/project/'
+        handler.find_user = lambda owner: user if owner == 'member' else None
+        data = {'owner': 'member', 'project': 'project', 'launch': 'wrong'}
+        handler.get_json_body = lambda: data
+        handler.set_header = Mock()
+        handler.finish = Mock()
+        with patch.dict(self.module.os.environ, LABCOMPUTE_HUB_TOKEN_FILE='fixture'), patch.object(self.module, 'Path') as path:
+            path.return_value.read_text.return_value = key
+            with self.assertRaises(RuntimeError):
+                handler.post()
+            data['launch'] = s.lc_launch['id']
+            handler.get_auth_token = lambda: 'wrong'
+            with self.assertRaises(RuntimeError):
+                handler.post()
+            user.orm_user.new_api_token.assert_not_called()
+            handler.get_auth_token = lambda: key
+            handler.post()
+            user.orm_user.new_api_token.assert_called_once_with(scopes=['access:servers!server=member/project'],
+                                                               expires_in=3600, note='LabCompute IDE for project')
+            handler.set_header.assert_called_once_with('Cache-Control', 'no-store')
+        await self.spawner.stop(now=True)
+        self.module.revoke_ide_tokens.assert_called_with(self.spawner.user, 'project')
 
     async def test_restored_and_concurrent_stop_see_scheduler_before_listener(self):
         s=self.spawner

@@ -52,7 +52,7 @@ try{
 }finally{$writer.Dispose()}
 $csc=Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $exe=Join-Path $stage 'LabCompute.exe'
-$common=@('/nologo','/optimize+','/target:winexe','/platform:x64','/codepage:65001',"/win32icon:$iconPath",'/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll')
+$common=@('/nologo','/optimize+','/target:winexe','/platform:x64','/codepage:65001',"/win32icon:$iconPath","/win32manifest:$(Join-Path $PSScriptRoot app.manifest)",'/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll')
 $files=@('Desktop.cs','DesktopInstance.cs','InstallLocations.cs','SshWorkspace.cs','DesktopFrontend.cs','AiSettings.cs','AiBridge.cs','Completion.cs') | ForEach-Object {Join-Path $PSScriptRoot $_}
 & $csc @common "/out:$exe" '/reference:System.Web.Extensions.dll' '/reference:System.Security.dll' '/reference:System.Net.Http.dll' '/reference:System.IO.Compression.dll' "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.WinForms.dll')" "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.Core.dll')" @files
 if($LASTEXITCODE){throw 'Desktop compilation failed'}

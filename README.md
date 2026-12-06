@@ -2,7 +2,7 @@
 
 LabCompute 是面向共享 Ubuntu 算力服务器的项目工作台。成员在同一网页编辑代码、选择软件环境、提交 CPU/GPU 作业和启动 JupyterLab。资源页把作业、项目与节点采样关联起来。门户提供中英文界面、亮暗主题和全屏文件编辑器。
 
-Windows 成员可以从 [GitHub Releases](https://github.com/unit-circle/labcompute_system/releases) 下载桌面安装程序，自选安装目录。首次打开时，工作台会连接预设的实验室 HTTPS 地址。登录成员账号后可以选填个人 AI Key，也可以跳过。实验室管理员需先部署可达的 HTTPS 服务并开通成员账号。[桌面安装与 Ubuntu 试装](desktop/README.md)
+Windows 成员可以从 [GitHub Releases](https://github.com/unit-circle/labcompute_system/releases) 下载桌面安装程序，自选安装目录。首次打开时，工作台使用本机的 SSH 配置，或由成员填写管理员提供的 HTTPS 地址。登录成员账号后可以选填个人 AI Key，也可以跳过。实验室管理员需先部署服务并开通成员账号。[桌面安装与 Ubuntu 试装](desktop/README.md)
 
 ## 在本地打开
 

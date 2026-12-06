@@ -91,6 +91,46 @@ class PortalAuthenticator(Authenticator):
             return False
 
 
+IDE_TTL = 3600
+
+
+def ide_note(project):
+    return "LabCompute IDE for " + project
+
+
+def revoke_ide_tokens(user, project):
+    from jupyterhub import orm
+    db = user.db
+    tokens = db.query(orm.APIToken).filter_by(user_id=user.orm_user.id, note=ide_note(project)).all()
+    for token in tokens:
+        db.delete(token)
+    db.commit()
+
+
+class IDEConnection(APIHandler):
+    @web.authenticated
+    def post(self):
+        service_key = Path(os.environ["LABCOMPUTE_HUB_TOKEN_FILE"]).read_text().strip()
+        if not service_key or not hmac.compare_digest(self.get_auth_token() or "", service_key):
+            raise web.HTTPError(403)
+        data = self.get_json_body()
+        if not isinstance(data, dict) or set(data) != {"owner", "project", "launch"}:
+            raise web.HTTPError(400)
+        owner = self.find_user(data["owner"])
+        project = data["project"]
+        spawner = owner.spawners.get(project) if owner else None
+        if not (isinstance(spawner, PortalSlurmSpawner) and spawner.ready and spawner.lc_launch
+                and spawner.lc_launch["id"] == data["launch"]):
+            raise web.HTTPError(409)
+        url = owner.public_url(project)
+        if not url or urlsplit(url).scheme != "https":
+            raise web.HTTPError(503, "Configure a public HTTPS notebook origin")
+        token = owner.orm_user.new_api_token(scopes=["access:servers!server=" + owner.name + "/" + project],
+                                            expires_in=IDE_TTL, note=ide_note(project))
+        self.set_header("Cache-Control", "no-store")
+        self.finish({"url": url, "token": token, "expires_in": IDE_TTL})
+
+
 class PortNotification(APIHandler):
     @web.authenticated
     def post(self):
@@ -117,6 +157,7 @@ def register_port_notification():
 
 
 register_port_notification()
+default_handlers.append((r"/api/labcompute/ide", IDEConnection))
 
 
 class PortalSlurmSpawner(SlurmSpawner):
@@ -127,6 +168,7 @@ class PortalSlurmSpawner(SlurmSpawner):
     lc_start_task=None
 
     async def start(self):
+        revoke_ide_tokens(self.user, self.name)
         self.lc_reported_port=None
         self.lc_start_task=asyncio.current_task()
         try:
@@ -214,6 +256,7 @@ class PortalSlurmSpawner(SlurmSpawner):
         if self.lc_launch:await self.helper("cancel",self.lookup())
 
     async def stop(self,now=False):
+        revoke_ide_tokens(self.user, self.name)
         if not self.lc_launch:return
         uid=self.lc_launch["uid"]
         request=self.lookup()

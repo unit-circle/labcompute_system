@@ -105,19 +105,41 @@ def job_logs(project_id:str,job_id:str,request:Request):
 
 @router.get("/projects/{project_id}/jupyter")
 def project_jupyter(project_id:str,request:Request):
-    return svc(request).jupyter(actor(request)["id"],project_id)
+    service = svc(request)
+    owner = actor(request)["id"]
+    return service.notebooks.status(owner, project_id) if service.notebooks.available else service.jupyter(owner, project_id)
 
 
 @router.post("/projects/{project_id}/jupyter",status_code=202)
 def start_jupyter(project_id:str,body:Limits,request:Request,idempotency_key:str|None=Header(None)):
     s=svc(request); user=actor(request)
+    if s.notebooks.available:
+        values = body.launch_values()
+        values.update(s.device_request(values, s.core.project(user["id"], project_id)))
+        return s.notebooks.start(user["id"], project_id, values)
     s.create(user,project_id,"jupyter",body.launch_values(),launch_key(idempotency_key))
     return s.jupyter(user["id"],project_id)
 
 
+@router.post("/projects/{project_id}/jupyter/ide")
+def ide_connection(project_id: str, request: Request):
+    service = svc(request)
+    owner = actor(request)["id"]
+    with service.guard():
+        if service.notebooks.available:
+            return JSONResponse(service.notebooks.connection(owner, project_id), headers={"Cache-Control":"no-store"})
+        state = service.jupyter(owner, project_id)
+        if not state["available"] or state["state"] != "RUNNING":
+            raise HTTPException(409, "Start the managed project notebook first")
+        value = service.hub.ide_connection(owner, project_id, state["id"])
+    return JSONResponse(value, headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
+
+
 @router.delete("/projects/{project_id}/jupyter")
 def stop_jupyter(project_id:str,request:Request):
-    return svc(request).stop_jupyter(actor(request)["id"],project_id)
+    service = svc(request)
+    owner = actor(request)["id"]
+    return service.notebooks.stop(owner, project_id) if service.notebooks.available else service.stop_jupyter(owner, project_id)
 
 
 def bridge(request):

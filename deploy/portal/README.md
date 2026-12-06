@@ -1,6 +1,6 @@
 # Ubuntu 门户服务
 
-部署对象是已维护的 Ubuntu Server 和现有网络。以下步骤在获准的目标机上由宿主机运维人员执行。对外域名示例是 `labcompute.cc.cd`，DNS、证书和反向代理需要按现场配置。
+部署对象是已维护的 Ubuntu Server 和现有网络。以下步骤在获准的目标机上由宿主机运维人员执行。对外域名示例是 `portal.example.org`，DNS、证书和反向代理需要按现场配置。
 
 新节点可从已核对的干净 Git checkout 运行 `bash deploy/portal/install.sh --check` 检查目录、账号和基础工具。确认首次安装后运行 `sudo bash deploy/portal/install.sh --apply https://你的门户域名 群主账号名`。脚本在独立 venv 获取 Python 依赖，创建本节所述服务身份、文件 helper 和 unit，交互设置密码，并检查环回健康端点。已有安装、冲突账号或已有配置会提示使用下面的逐步部署。Slurm、CUDA 驱动、JupyterHub、DNS 和代理由现场运维按各自配置接入。
 

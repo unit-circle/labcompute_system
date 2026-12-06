@@ -174,6 +174,10 @@ class Hub:
             request_json("JupyterHub", "DELETE", self.api + self.path(owner, project_id), self.token,
                          timeout=self.lifecycle_timeout)
 
+    def ide_connection(self, owner, project_id, launch):
+        return request_json("JupyterHub", "POST", self.api + "/labcompute/ide", self.token,
+                            {"owner": owner, "project": project_id, "launch": launch})
+
     def link(self, owner, project_id):
         # The authenticated Hub redirects ready named servers to the correct user origin.
         return self.public + "/hub/spawn-pending/" + urllib.parse.quote(owner,safe="") + "/" + urllib.parse.quote(project_id,safe="")

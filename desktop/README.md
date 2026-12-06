@@ -8,7 +8,7 @@ Windows 上双击 `LabCompute-Setup-x64.exe`。安装完成后，双击桌面的
 
 ## 个人 AI 行内补全
 
-安装向导支持选择当前 Windows 账号可写的程序目录。新电脑首次启动会尝试连接 `https://labcompute.cc.cd/`，也可以填写管理员提供的其他 HTTPS 地址。已保存的连接仍然优先。首次用成员账号登录时可以配置个人 AI Key，点「跳过，进入工作区」即可继续使用。
+安装向导支持选择当前 Windows 账号可写的程序目录。新电脑首次启动可使用本机的 SSH 工作区配置，也可以填写管理员提供的 HTTPS 地址。已保存的连接仍然优先。首次用成员账号登录时可以配置个人 AI Key，点「跳过，进入工作区」即可继续使用。
 
 登录后打开桌面菜单「工作区 → 个人 AI 补全」，或点击编辑器底部的 AI 状态。选择厂商，填写自己账号可用的模型 ID 和 API Key，然后勾选开启并保存。灰色建议出现后，按 Tab 接受，按 Esc 关闭。关闭 AI 后仍可使用项目的 Python 语义补全与定义跳转。
 
@@ -51,3 +51,7 @@ ssh -N -L 127.0.0.1:18749:127.0.0.1:18748 lab-test
 ## 重新打包
 
 从准备好的源码仓库构建 IDE 资源后，运行 `python desktop/package-server.py`。默认产物为 `.build/release/LabCompute-Server-Test.tar.gz`，可使用 `--output` 指定文件。打包器逐项校验归档内容，并在完成后打印文件数、大小与 SHA-256。
+
+### 在 VS Code 或 PyCharm 使用服务器 Notebook
+
+在「我的项目 → JupyterLab」选择 CPU、显卡、内存和时限，点击「启动会话」。状态变为「运行中」后点击「连接 VS Code / PyCharm」，复制当前项目的地址。在 VS Code 的 Notebook 右上角选择内核，进入「选择其他内核 → 现有 Jupyter 服务器」。PyCharm 在 Notebook 工具栏的 Jupyter 服务器设置中添加外部服务器。两者均可粘贴完整连接地址并选择项目内核。桌面工作台负责维持 SSH 隧道；在项目中停止会话会释放资源并使地址失效。IDE 使用服务器内核执行单元格，本地创建的 Notebook 由 IDE 保存到本地；在工作台 JupyterLab 中创建的 Notebook 和写入 /workspace 的运行结果保存在服务器项目目录。

@@ -121,6 +121,11 @@ export async function refreshNetwork(ctx){
 
 export async function opsView({signal}){
   const info=await api('/ops',{signal}),node=info.node??{},cap=info.capabilities??{},links=info.links??{};
+  const power=info.power_telemetry??{},powerReasons={
+    permission:t('采集服务需要读取 IPMI 传感器的权限','IPMI sensor access requires the read-only collector'),
+    unsupported:t('没有可读取的 IPMI 电源数据','No readable IPMI power data'),
+    stale:t('采样已过期','Sample expired'),error:Number.isFinite(power.watts)?t('已读取功耗，模块采样未完成','Power sampled, module readings unavailable'):t('传感器读取失败','Sensor read failed')
+  };
   const services=info.services??[],containers=info.containers??[],templates=info.templates??[];
   return title(t('服务器管理','Server management'),node.hostname??'',btn('refresh',t('刷新','Refresh'))) +
     Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
@@ -131,7 +136,8 @@ export async function opsView({signal}){
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('受管容器','Managed containers')+'</h2><span class="live-pill">'+textState(cap.portainer)+'</span></div>'+(cap.portainer&&templates.length?btn('ops-create',t('从模板创建容器','Create from template'),'',true):'')+
     (containers.length?containers.map(c=>'<article class="live-entry"><strong>'+esc(c.name??c.id)+'</strong><small>'+esc(c.image)+' · '+esc(c.state)+'</small><div class="actions">'+(cap.portainer===true?btn('ops-gpu-detail',t('查看 GPU 绑定','View GPU bindings'),c.id)+btn('ops-container',String(c.state).toLowerCase()==='running'?t('停止','Stop'):t('启动','Start'),c.id,false,'data-operation="'+(String(c.state).toLowerCase()==='running'?'stop':'start')+'"'):'')+'</div></article>').join(''):empty(t('暂无受管容器。','No managed containers.')))+'</section></div>'+imageInventory(info.images??[])+
-    '<section class="live-card"><div class="sectionhead"><h2>'+t('主机电源','Host power')+'</h2><span class="live-pill">'+textState(cap.power)+'</span></div>'+
+    '<section class="live-card"><div class="sectionhead"><h2>'+t('整机电源监测','Chassis power monitoring')+'</h2><span class="live-pill">'+esc(powerReasons[power.status]??(power.status==='ready'?t('已采样','Sampled'):t('未知','Unknown')))+'</span></div>'+
+    '<dl class="live-facts">'+nodeFact(t('整机瞬时功耗','Chassis input power'),Number.isFinite(power.watts)?power.watts+' W':'—')+(power.supplies?.length?power.supplies.map(p=>nodeFact(esc(p.name),esc([p.status,p.reading].filter(Boolean).join(' · ')))).join(''):nodeFact(t('电源模块状态','Power supply status'),t('暂无模块读数','No module readings')))+nodeFact(t('关机和重启权限','Shutdown and restart controls'),textState(cap.power))+'</dl>'+
     (cap.power===true?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot"')+btn('ops-power',t('关机','Power off'),node.hostname,false,'data-operation="poweroff"')+'</div>':'')+'</section>'+auditPanel(info.audit??[]);
 }
 export async function adminAction(action,id,el,{refresh}){

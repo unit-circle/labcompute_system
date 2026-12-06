@@ -296,7 +296,7 @@ export function render(shell,d,hooks){
   const s=workspace;disposePane(s);s.hooks=hooks;s.active=d;s.shownPath=d.path;s.paneRequest=new AbortController();
   if(!s.files.includes(d))s.files.push(d);
   const appearance=hooks.controls(),device=preferenceLabel(s.project);
-  const runtime=s.project.runtime_python?'Python '+s.project.runtime_python:(s.project.runtime_label??s.project.runtime_id??'default');
+  const runtime=s.project.runtime_label||(s.project.runtime_python?'Python '+s.project.runtime_python:(s.project.runtime_id??'default'));
   shell.innerHTML='<main class="ide-page" id="main" aria-label="'+t('项目代码编辑器','Project code editor')+'">'+
     '<header class="ide-head"><button type="button" data-act="editorback" title="'+t('返回文件列表','Back to files')+'">← '+esc(s.project.name)+'</button>'+
     '<div class="ide-environment">'+button('runtime',runtime==='default'?t('默认 Python','Default Python'):runtime,t('切换项目解释器','Switch project interpreter'))+

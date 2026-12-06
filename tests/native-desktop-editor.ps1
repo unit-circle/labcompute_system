@@ -17,7 +17,7 @@ try {
 } finally { $zip.Dispose(); $stream.Dispose() }
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $exe = Join-Path $scratch 'DesktopEditorWindowTest.exe'
-& $csc /nologo /target:exe /platform:x64 /codepage:65001 "/out:$exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/reference:$scratch\Microsoft.Web.WebView2.Core.dll" "/reference:$scratch\Microsoft.Web.WebView2.WinForms.dll" (Join-Path $PSScriptRoot DesktopEditorWindowTest.cs)
+& $csc /nologo /target:exe /platform:x64 /codepage:65001 "/win32manifest:$root\desktop\windows\app.manifest" "/out:$exe" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Web.Extensions.dll "/reference:$scratch\Microsoft.Web.WebView2.Core.dll" "/reference:$scratch\Microsoft.Web.WebView2.WinForms.dll" (Join-Path $PSScriptRoot DesktopEditorWindowTest.cs)
 if ($LASTEXITCODE) { throw 'Native window test compilation failed.' }
 $priorExe = $env:LABCOMPUTE_NATIVE_TEST_EXE
 try {

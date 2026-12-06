@@ -121,6 +121,8 @@ def _catalog(production):
     if not production and not cfg and not os.getenv("LABCOMPUTE_COMPUTE_CONFIG"):
         from .local_interpreters import local_profiles
         catalog.update(local_profiles())
+        if sys.prefix != sys.base_prefix:
+            catalog["default"]["label"] += " · " + str(Path(sys.executable).absolute())
     return catalog
 
 

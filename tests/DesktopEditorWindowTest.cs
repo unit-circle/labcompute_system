@@ -13,6 +13,10 @@ using Microsoft.Web.WebView2.WinForms;
 using Microsoft.Web.WebView2.Core;
 
 class DesktopEditorWindowTest {
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern IntPtr GetWindowDpiAwarenessContext(IntPtr window);
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool AreDpiAwarenessContextsEqual(IntPtr left,IntPtr right);
     static readonly JavaScriptSerializer Json=new JavaScriptSerializer();
     static Form window;
     static WebView2 view;
@@ -123,7 +127,11 @@ class DesktopEditorWindowTest {
             view=Field<WebView2>(window,"view");
             window.ShowInTaskbar=false;window.StartPosition=FormStartPosition.Manual;window.Location=new Point(-8000,80);
             window.Shown+=async(sender,eventArgs)=>{
-                try{await Test();code=0;}catch(Exception ex){Console.Error.WriteLine(ex.Message);}
+                try{
+                    if(!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(window.Handle),new IntPtr(-4)))
+                        throw new Exception("Expected PerMonitorV2 awareness");
+                    await Test();code=0;
+                }catch(Exception ex){Console.Error.WriteLine(ex.Message);}
                 finally{window.Close();}
             };
             Application.Run(window);window.Dispose();

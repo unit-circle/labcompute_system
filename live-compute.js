@@ -355,12 +355,30 @@ export async function jupyterView(project,signal){
   return '<div class="sectionhead"><h2>JupyterLab</h2>'+statePill(s.state)+'</div>'+
     (s.reason?'<p class="live-hint">'+esc(s.reason)+'</p>':'')+
     '<dl class="live-facts">'+fact(t('账号','Account'),esc(project.owner))+fact(t('项目目录','Project directory'),esc(project.display_path??project.path??project.name))+
-    fact(t('资源限额','Resource request'),value(s.cpus)+' CPU · '+value(s.memory_mb)+' MiB · '+value(s.gpus)+' GPU')+'</dl>'+
+    fact(t('项目解释器','Project interpreter'),esc(project.runtime_label||project.runtime_python||t('默认 Python','Default Python')))+fact(t('资源限额','Resource request'),value(s.cpus)+' CPU · '+value(s.memory_mb)+' MiB · '+value(s.gpus)+' GPU')+'</dl>'+
     '<div class="actions">'+(running&&s.url?external(s.url,t('打开 JupyterLab','Open JupyterLab')):'')+
+    (running&&s.available?btn('jupyter-ide',t('连接 VS Code / PyCharm','Connect VS Code / PyCharm'),'',true):'')+
     (stopped&&s.available?btn('jupyter-start',t('启动会话','Start session'),'',true):'')+
     (!stopped&&s.available&&s.state!=='UNKNOWN'&&s.state!=='STOPPING'?btn('jupyter-stop',t('停止并释放资源','Stop and release')):'')+btn('refresh',t('刷新状态','Refresh status'))+'</div>'+
     (running&&s.command?'<section class="live-section"><h3>'+t('账号连接命令','Account connection command')+'</h3><pre class="live-code" id="jupyter-command">'+esc(s.command)+'</pre>'+btn('jupyter-copy',t('复制命令','Copy command'))+'</section>':'')+
     (!s.available&&!s.reason?errorBox(t('服务器尚未配置 JupyterHub。','JupyterHub is not configured on this server.')):'');
+}
+async function notebookAddress(connection){
+  if(connection.transport!=='ssh')return new URL(connection.url);
+  const bridge=window.chrome?.webview;
+  if(!bridge)throw Error(t('请从已连接 SSH 的桌面工作台获取 IDE 地址。','Open the SSH desktop workspace to get the IDE address.'));
+  const id=crypto.randomUUID();
+  const port=await new Promise((resolve,reject)=>{
+    const finish=value=>{
+      clearTimeout(timer);bridge.removeEventListener('message',receive);
+      if(Number.isInteger(value)&&value>0&&value<=65535)resolve(value);
+      else reject(Error(t('Notebook 隧道连接失败，请检查 SSH 连接并重试。','Notebook tunnel failed. Check SSH and retry.')));
+    };
+    const receive=e=>{if(e.data?.type==='notebook-port'&&e.data.id===id)finish(e.data.port)};
+    const timer=setTimeout(()=>finish(0),18000);
+    bridge.addEventListener('message',receive);bridge.postMessage({type:'notebook-forward',id,socket:connection.socket});
+  });
+  return new URL('http://localhost:'+port+'/');
 }
 export async function computeAction(action,id,{project,refresh,navigate,route}){
   if(action==='gpu-history'){openHistory(id);return}
@@ -389,6 +407,24 @@ export async function computeAction(action,id,{project,refresh,navigate,route}){
     const fields=await resourceFields(project),idempotencyKey=crypto.randomUUID();
     modal({name:t('启动 JupyterLab','Start JupyterLab'),fields,init:(_d,f)=>toggleGpu(f),onChange:toggleGpu,submit:t('启动会话','Start session'),onSave:async f=>{
       await api(url+'/jupyter',{method:'POST',idempotencyKey,body:resourceRequest(f)});await refresh()}});return;
+  }
+  if(action==='jupyter-ide'){
+    const connection=await api(url+'/jupyter/ide',{method:'POST'});
+    const address=await notebookAddress(connection);address.searchParams.set('token',connection.token);
+    modal({name:t('连接项目 Notebook','Connect project notebook'),fields:
+      '<p><strong>VS Code</strong> · '+t('打开 .ipynb → 选择内核 → 选择其他内核 → 现有 Jupyter 服务器。','Open an .ipynb → Select Kernel → Select Another Kernel → Existing Jupyter Server.')+'</p>'+
+      '<p><strong>PyCharm</strong> · '+t('打开 .ipynb → 配置 Jupyter 服务器 → 添加外部服务器。','Open an .ipynb → Configure Jupyter Server → Add External Server.')+'</p>'+
+      '<p>'+t('在 IDE 中粘贴下面的地址。凭据限当前项目，有效期最长一小时，停止会话即失效。','Paste this address in your IDE. Access covers this project for up to one hour and ends when the session stops.')+'</p>'+
+      '<label>'+t('项目连接地址','Project connection URL')+'<input type="password" readonly autocomplete="off" spellcheck="false"></label>'+
+      (connection.transport==='ssh'?external(address.href,t('打开 JupyterLab','Open JupyterLab')):'')+
+      '<button type="button" class="btn primary" data-copy-url>'+t('复制连接地址','Copy connection URL')+'</button><p role="status"></p>',
+      init:dialog=>{
+        const input=dialog.querySelector('input');input.value=address.href;
+        dialog.querySelector('[data-copy-url]').onclick=async()=>{
+          try{await navigator.clipboard.writeText(input.value);dialog.querySelector('[role=status]').textContent=t('地址已复制','Address copied')}
+          catch{input.type='text';input.select();dialog.querySelector('[role=status]').textContent=t('请按 Ctrl+C 复制','Press Ctrl+C to copy')}
+        };
+      }});return;
   }
   if(action==='jupyter-copy'){
     const command=document.querySelector('#jupyter-command')?.textContent;if(!command)return;

@@ -267,6 +267,7 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
   const k=e.target.dataset.change;
   if(k==='gpu-project')navigate('resources',{gpu:ctx.route.p.get('gpu')||'',target:e.target.value});
+  if(k==='catalog-runtime'){const params=new URLSearchParams(location.hash.split('?')[1]);params.set('runtime',e.target.value);navigate('packages',Object.fromEntries(params));return}
   if(k==='catalog-target'||k==='gallery-target')navigate(k==='catalog-target'?'packages':'gallery',e.target.value?{target:e.target.value}:{});
 });
 document.addEventListener('submit',async e=>{

@@ -1,5 +1,7 @@
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
+using System.Net.Sockets;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -26,6 +28,26 @@ namespace LabCompute.Desktop {
         readonly Profile profile;
         readonly ISynchronizeInvoke ui;
         Process tunnel;
+        readonly Dictionary<string,SshWorkspace> notebooks=new Dictionary<string,SshWorkspace>();
+        readonly string notebookSocket;
+        SshWorkspace(Profile source, ISynchronizeInvoke ui, int port, string socket) {
+            this.ui=ui;notebookSocket=socket;
+            profile=new Profile {host=source.host,user=source.user,port=source.port,localPort=port,remotePort=source.remotePort,
+                                 configFile=source.configFile,identityFile=source.identityFile,label=source.label};
+        }
+        public async Task<int> NotebookPort(string socket) {
+            if(!IsReady() || !Regex.IsMatch(socket??"", @"\A/run/(?:user/[0-9]{1,10}|labcompute-ide)/lc-ide-[0-9a-f]{32}\.sock\z"))
+                throw new IOException("无效的项目会话地址。");
+            SshWorkspace child;
+            if(notebooks.TryGetValue(socket,out child) && child.IsReady())return child.profile.localPort;
+            if(child!=null)child.Dispose();
+            var listener=new TcpListener(IPAddress.Loopback,0);listener.Start();
+            int port=((IPEndPoint)listener.LocalEndpoint).Port;listener.Stop();
+            child=new SshWorkspace(profile,ui,port,socket);
+            notebooks[socket]=child;
+            try {await child.Connect(); return port;}
+            catch {child.Dispose();notebooks.Remove(socket);throw;}
+        }
         bool disposed;
         public event Action Disconnected;
 
@@ -94,7 +116,7 @@ namespace LabCompute.Desktop {
                     "-o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=2 "+
                     "-o ForwardAgent=no -o PermitLocalCommand=no -o ControlMaster=no -o ControlPath=none "+
                     "-F \""+profile.configFile+"\" -i \""+profile.identityFile+"\" -p "+profile.port+
-                    " -L 127.0.0.1:"+profile.localPort+":127.0.0.1:"+profile.remotePort+" "+profile.user+"@"+profile.host
+                    " -L 127.0.0.1:"+profile.localPort+":"+(notebookSocket??("127.0.0.1:"+profile.remotePort))+" "+profile.user+"@"+profile.host
             };
             var child=new Process {StartInfo=info,SynchronizingObject=ui};
             child.Exited+=(s,e)=>{
@@ -116,6 +138,8 @@ namespace LabCompute.Desktop {
             }
         }
         public void Stop() {
+            foreach(var notebook in notebooks.Values)notebook.Dispose();
+            notebooks.Clear();
             var child=tunnel;
             tunnel=null;
             if(child==null) return;

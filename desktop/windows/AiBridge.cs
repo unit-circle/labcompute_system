@@ -72,6 +72,11 @@ namespace LabCompute.Desktop {
                     return;
                 }
                 if(String.IsNullOrEmpty(id)||id.Length>120)return;
+                if(type=="notebook-forward"){
+                    if(ssh==null || await Account(origin)==null)throw new InvalidOperationException();
+                    var port=await ssh.NotebookPort(Completion.Field(msg,"socket") as string);
+                    reply(new{type="notebook-port",id=id,port=port});return;
+                }
                 if(type=="ai-cancel"){if(id==pendingId)CancelAi();return;}
                 if(type!="ai-complete" && type!="ai-status")return;
                 if(type=="ai-complete"){
@@ -95,6 +100,7 @@ namespace LabCompute.Desktop {
                 if(member==await Account(origin))reply(new{type="ai-result",id=id,text=text});
             }catch(OperationCanceledException){if(type=="ai-complete")reply(new{type="ai-result",id=id,text=""});}
             catch(Exception ex){
+                if(type=="notebook-forward")reply(new{type="notebook-port",id=id,port=0});
                 if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=ex is InvalidOperationException?ex.Message:"无法连接 AI 厂商，请检查网络或个人配置。"});
                 if(type=="ai-status")reply(new{type="ai-status",id=id,enabled=false,account=(string)null});
             }finally{if(job!=null){if(job==pendingAi){pendingAi=null;pendingId=null;} job.Dispose();}}

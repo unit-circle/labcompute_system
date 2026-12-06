@@ -45,6 +45,8 @@ def integrate_paths(core, owner, project_id, binding=None):
 class Compute:
     def __init__(self, core, *, slurm=None, hub=None, dcgm=None, metrics=None, paths=None):
         self.core = core
+        from .ssh_notebooks import SSHNotebooks
+        self.notebooks = SSHNotebooks(core)
         self.path = core.private / "compute.sqlite3"
         self.slurm = slurm if slurm is not None else Slurm()
         self.hub = hub if hub is not None else Hub()
@@ -377,6 +379,7 @@ class Compute:
         return self.jupyter(owner,project_id)
 
     def stop_account(self,owner):
+        self.notebooks.stop_account(owner)
         with self.guard():
             incomplete=[]
             for row in self.rows("WHERE owner=?",(owner,)):
@@ -486,6 +489,14 @@ class Compute:
             item["gpu_uuids"]=[gpu["uuid"] for gpu in devices if any(p.get("workload_id")==row["id"] for p in gpu["processes"])]
             item["allocated_gpu_uuids"]=self.metrics.allocation(row)
             result.append(item)
+        if self.notebooks.available:
+            with self.notebooks.lock:
+                for session in self.notebooks.sessions.values():
+                    if session['process'].poll() is None:
+                        item = dict(session['public'], state='RUNNING' if session['relay'].backend.is_socket() else 'PENDING',
+                                    scheduler_id=None, gpu_uuids=[], allocated_gpu_uuids=session['devices'])
+                        item.update(self.notebooks.usage(session))
+                        result.append(item)
         groups=defaultdict(list)
         for item in result:groups[item["project_id"]].append(item)
         projects=[]
@@ -501,9 +512,9 @@ class Compute:
             projects.append(totals)
         bindings=self.slurm.bindings if self.slurm.available else {}
         return version, {"node":socket.gethostname(),"sampled_at":instant(),"capabilities":{"project_device_preferences":True,"slurm":self.slurm.available,
-                "jupyter":self.hub.available,"gpu":bool(devices),"dcgm":dcgm_fresh},
+                "jupyter":self.hub.available or self.notebooks.available,"gpu":bool(devices),"dcgm":dcgm_fresh},
                 "errors":list(dict.fromkeys(errors)),"workloads":result,"projects":projects,"gpus":devices,
-                "gpu_choices":[{"uuid":g["uuid"],"gres":bindings[g["uuid"]]} for g in devices if g["uuid"] in bindings]}
+                "gpu_choices":[{"uuid":g["uuid"],"gres":bindings.get(g["uuid"])} for g in devices if g["uuid"] in bindings or self.notebooks.available]}
 
     def issue_ticket(self,owner,state):
         self.core.user(owner)

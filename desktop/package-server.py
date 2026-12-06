@@ -26,15 +26,15 @@ SECTIONS = {
     'labcompute/': '''__init__.py __main__.py account_names.py assets.py assets_api.py backup.py compute_api.py
            compute_backends.py compute_metrics.py compute_ood.py compute_service.py core.py core_api.py downloads.py
            environments.py file_preview.py gpu_software.py intelligence.py interpreter_probe.py local_interpreters.py
-           network.py ops.py preview.py project_environment.py runtimes.py server.py torch_version.py type_index.py
+           network.py notebook_kernel.py ssh_notebooks.py ops.py power.py preview.py project_environment.py runtimes.py server.py torch_version.py type_index.py
            type_index_export.py web_assets.py''',
     'docs/': 'design.md verification.md',
-    'deploy/compute/': '''README.md allocation-hook compute-runtime.example.json container.def epilog jupyterhub_config.py
+    'deploy/compute/': '''README.md prepare-ssh-notebooks.sh allocation-hook compute-runtime.example.json container.def epilog jupyterhub_config.py
            labcompute-project-slurm labcompute-slurm labcompute_hub.py labcompute_ports.py prolog slurm-cgroup.conf.example''',
     'deploy/compute/ondemand/': '''cluster.yml labcompute-ood.service labcompute-ood.socket ood-users.example.json
            labcompute_queue/manifest.yml labcompute_queue/passenger_wsgi.py labcompute_queue/public/.keep''',
     'deploy/core/': 'README.md backup.md labcompute-fs',
-    'deploy/monitoring/': 'README.md dcgm-counters.csv grafana-datasource.yml grafana-provider.yml labcompute-gpus.json prometheus.yml',
+    'deploy/monitoring/': 'README.md dcgm-counters.csv labcompute-power.service labcompute-power.timer grafana-datasource.yml grafana-provider.yml labcompute-gpus.json prometheus.yml',
     'deploy/portal/': 'README.md 50-labcompute-services.rules Caddyfile.example install.sh labcompute.service portal.env.example prepare-release.sh',
     'desktop/': 'README.md',
     'desktop/brands/': 'SOURCES.md jupyter.svg matplotlib.ico numpy.svg opencv.png pandas.svg python.png pytorch.webp scipy.svg',

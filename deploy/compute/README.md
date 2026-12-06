@@ -130,3 +130,11 @@ Open OnDemand 的每用户 nginx/Passenger 进程使用登录映射后的 POSIX 
 - Windows 单元测试含 Slurm/Hub 协议替身、真实的回环 HTTP Prometheus 请求、cgroup 样例及隔离权限验证。Linux 的额外测试读取运行中的 cgroup v2 计数器。通过这些测试不代表已经现场验证 A100、Slurm、Hub 或 OOD。
 
 官方参考：[Slurm GRES](https://slurm.schedmd.com/gres.html)、[Slurm Prolog/Epilog](https://slurm.schedmd.com/prolog_epilog.html)、[Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)、[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/dcgm/latest/installation/install-dcgm-exporter.html)、[JupyterHub API](https://jupyterhub.readthedocs.io/en/stable/howto/rest.html)、[batchspawner](https://github.com/jupyterhub/batchspawner)、[Open OnDemand 安全和应用权限](https://osc.github.io/ood-documentation/latest/security.html)。
+
+## 仅通过 SSH 使用单节点 Notebook
+
+无 Slurm 的 Linux 测试节点可选择 SSH Notebook 运行方式。工作台通过 SSH 本地转发连接项目的私有 Unix 套接字。服务器需要 systemd 用户服务、cgroup v2 的 memory 和 pids 控制器、可用的非特权用户命名空间、libseccomp 和 bubblewrap。可在具有 python3-venv 的 Ubuntu 节点以服务用户执行 prepare-ssh-notebooks.sh，参数为专用运行环境的绝对路径。给服务配置 LABCOMPUTE_NOTEBOOK_UNIT 为门户自己的 systemd 用户单元名，LABCOMPUTE_NOTEBOOK_RUNTIME 为运维账号管理的绝对目录。该目录的 tools/usr/bin/bwrap 指向经验证的发行版程序，python/ 是包含 JupyterLab 4、ipykernel、jupyter-client 的专用 Python 虚拟环境。相同 Python 次版本的项目可使用该内核依赖；其他版本须在选定解释器或其项目依赖中提供兼容的 ipykernel。LABCOMPUTE_SHARED_PYTHONS 可用冒号分隔，列出额外的受管解释器绝对路径。
+
+每个会话有独立的进程、挂载和网络命名空间。项目目录可写，共享解释器和依赖只读，临时目录随会话释放。GPU 模式映射选定的 NVIDIA 设备；节点上由其他工具启动的作业仍由其原调度器管理。时限最长一小时。门户服务停止时，systemd 连带回收会话。单节点模式面向已有私有 SSH 连接的工作台。套接字默认仅门户运行账号可访问，分发安装包不授予 SSH 登录权限。为不同 SSH 用户提供通道时，可在系统 tmpfiles.d 中定义 `d /run/labcompute-ide 2710 PORTAL_USER TUNNEL_GROUP -`，将占位符替换为服务账号和专用 SSH 转发组，再给门户设置 `LABCOMPUTE_NOTEBOOK_GROUP_SOCKET=1`。组成员只能按工作台给出的会话名连接，目录不可列举；Jupyter 另外验证项目令牌。SSH 用户使用各自的密钥和转发权限，门户运行账号的交互式凭据仅供运维使用。
+
+采用 JupyterHub 的站点需要把本版 labcompute_hub.py 同步至 Hub 服务。项目用户领取的 IDE 凭据限定单个命名服务，最长有效一小时，停止和下次启动时都会清理。

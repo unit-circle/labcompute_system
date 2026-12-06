@@ -10,7 +10,6 @@ using Microsoft.Web.WebView2.WinForms;
 
 namespace LabCompute.Desktop {
     static class Program {
-        internal const string DefaultServer = "https://labcompute.cc.cd/";
         internal static bool AcceptAddress(string value, out Uri endpoint) {
             if (!Uri.TryCreate(value, UriKind.Absolute, out endpoint)) return false;
             bool httpAllowed = endpoint.Scheme == "http" && endpoint.IsLoopback;
@@ -81,8 +80,8 @@ namespace LabCompute.Desktop {
                 try { remembered = File.ReadAllText(Path.Combine(storage,"server.txt")).Trim(); } catch(IOException) {} catch(UnauthorizedAccessException) {}
                 Uri previous;
                 bool known=Program.AcceptAddress(remembered,out previous);
-                address.Text = known ? previous.AbsoluteUri : Program.DefaultServer;
-                await OpenServer();
+                if(known) {address.Text=previous.AbsoluteUri;await OpenServer();}
+                else ShowConnection("填写管理员提供的 HTTPS 地址，或使用本机已配置的 SSH 工作区。");
             };
             FormClosed+=(s,e)=>{closing=true;if(frontend!=null)frontend.Dispose();if(ssh!=null)ssh.Dispose();};
         }
@@ -207,10 +206,18 @@ namespace LabCompute.Desktop {
             var tool=new WebView2 {Dock=DockStyle.Fill};
             panel.Controls.Add(tool); panel.Show(this);
             try {
-                await tool.EnsureCoreWebView2Async(view.CoreWebView2.Environment);
+                var environment=view.CoreWebView2.Environment;
+                bool notebook=destination.Host=="localhost" && destination.Scheme=="http" && destination.Query.StartsWith("?token=",StringComparison.Ordinal);
+                if(notebook) {
+                    var options=environment.CreateCoreWebView2ControllerOptions();
+                    options.IsInPrivateModeEnabled=true;
+                    options.ProfileName="Notebook"+Guid.NewGuid().ToString("N");
+                    await tool.EnsureCoreWebView2Async(environment,options);
+                } else await tool.EnsureCoreWebView2Async(environment);
                 Configure(tool.CoreWebView2);
-                tool.CoreWebView2.NavigationStarting+=(s,e)=>{ if(SafeDestination(e.Uri)==null)e.Cancel=true; };
-                tool.CoreWebView2.NewWindowRequested+=(s,e)=>{e.Handled=true;Uri u=SafeDestination(e.Uri);if(e.IsUserInitiated&&u!=null)OpenTool(u);};
+                tool.CoreWebView2.NavigationStarting+=(s,e)=>{ var next=SafeDestination(e.Uri);
+                    if(next==null || (notebook && next.Authority!=destination.Authority))e.Cancel=true; };
+                tool.CoreWebView2.NewWindowRequested+=(s,e)=>{e.Handled=true;Uri u=SafeDestination(e.Uri);if(!notebook&&e.IsUserInitiated&&u!=null)OpenTool(u);};
                 tool.CoreWebView2.Navigate(destination.AbsoluteUri);
             } catch(Exception ex) { if(!panel.IsDisposed){ MessageBox.Show(panel,ex.Message,"LabCompute"); panel.Close(); } }
         }

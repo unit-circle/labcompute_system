@@ -64,6 +64,19 @@ def _base_packages(runtime, production):
         return data
 
 
+def installed_runtime(core, ident):
+    live = bool(core.fs_helper) or os.getenv('LABCOMPUTE_MODE') == 'production'
+    try:
+        runtime = resolve_runtime(ident, production=live)
+        data = _base_packages(runtime, live)
+    except UnknownRuntime:
+        raise HTTPException(404, 'Unknown Python interpreter') from None
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        raise HTTPException(503, 'Interpreter package inventory unavailable') from None
+    return {'python': data['python'], 'base_status': 'ready', 'project_status': 'ready',
+            'packages': [dict(p, source='base') for p in sorted(data['packages'], key=lambda p: p['name'].casefold())]}
+
+
 def inventory(core, owner, project_id):
     with closing(core.connect()) as db:
         db.execute('BEGIN')

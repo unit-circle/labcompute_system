@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .core_api import actor,core
 from .network import NetworkSampler
+from .power import snapshot as power_snapshot
 
 router=APIRouter()
 network_sampler=NetworkSampler()
@@ -394,7 +395,7 @@ def summary(request:Request):
                  WHERE action LIKE 'service.%' OR action LIKE 'container.%' OR action LIKE 'power.%'
                  OR action IN ('account.create','account.role','account.enable','account.disable','account.delete')
                  ORDER BY seq DESC LIMIT 50""")]
-    return {'audit':history,'node':node_info(core(request).root),'services':services,'containers':containers,
+    return {'power_telemetry':power_snapshot(),'audit':history,'node':node_info(core(request).root),'services':services,'containers':containers,
             'images':managed_images(containers,available),
             'capabilities':{'systemd':ready,'portainer':adapter.enabled and 'portainer' not in errors,
                             'power':ready and os.getenv('LABCOMPUTE_ALLOW_POWER')=='1'},

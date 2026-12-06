@@ -14,9 +14,15 @@ from starlette.concurrency import run_in_threadpool
 from . import assets
 from .core_api import actor, core
 from .downloads import fetch_archive
-from .project_environment import inventory, switch_runtime
+from .project_environment import installed_runtime, inventory, switch_runtime
 
 router=APIRouter()
+
+
+@router.get('/runtimes/{runtime_id}/packages')
+def runtime_packages(runtime_id: str, request: Request):
+    actor(request)
+    return installed_runtime(core(request), runtime_id)
 
 
 class Import(BaseModel):

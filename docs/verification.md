@@ -63,7 +63,7 @@ while time.monotonic() < end:
 从这两个项目页面取得项目 UUID 和 Slurm 作业号。在门户采样所在的 Ubuntu 节点执行以下命令，交互输入测试成员的门户密码。验证程序读取 `squeue`、`cpu.stat`、`memory.current`、`nvidia-smi` 和对应进程的 `/proc/<pid>/cgroup`。运行它的运维身份需能读取这两个测试作业的状态。命令不会创建、停止或删除作业。
 
 ```sh
-python tests/ubuntu_live_resources.py --origin https://labcompute.cc.cd --username "$TEST_MEMBER" \
+python tests/ubuntu_live_resources.py --origin https://portal.example.org --username "$TEST_MEMBER" \
   --cpu "$CPU_PROJECT_UUID" "$CPU_SLURM_ID" --gpu "$GPU_PROJECT_UUID" "$GPU_SLURM_ID"
 ```
 

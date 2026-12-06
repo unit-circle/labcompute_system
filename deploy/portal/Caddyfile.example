@@ -1,5 +1,5 @@
 # Use the real lab hostname after DNS points to this machine.
-labcompute.cc.cd {
+portal.example.org {
     encode zstd gzip
     reverse_proxy 127.0.0.1:18747
 }

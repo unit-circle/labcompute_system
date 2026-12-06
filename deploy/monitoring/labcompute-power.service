@@ -1,0 +1,17 @@
+[Unit]
+Description=Read chassis power and power supply sensors
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/labcompute-power.py
+RuntimeDirectory=labcompute-power
+RuntimeDirectoryPreserve=yes
+UMask=0022
+TimeoutStartSec=60s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+DevicePolicy=closed
+DeviceAllow=/dev/ipmi0 rw
