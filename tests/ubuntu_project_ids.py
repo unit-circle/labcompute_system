@@ -184,11 +184,13 @@ def root_phase():
             out.write("labcompute ALL=(root) NOPASSWD: /usr/local/libexec/labcompute-fs\n")
         SUDOERS.chmod(0o440)
         call(["/usr/sbin/visudo","-cf",SUDOERS])
-        (sandbox/"labcompute").mkdir(mode=0o755)
+        code=sandbox/"code"
+        code.mkdir(mode=0o755)
+        (code/"labcompute").mkdir(mode=0o755)
         for module in ("core.py", "runtimes.py", "environments.py", "account_names.py"):
-            shutil.copy(src / "labcompute" / module, sandbox / "labcompute" / module)
-        (sandbox/"labcompute/__init__.py").touch()
-        script=sandbox/"smoke.py"
+            shutil.copy(src / "labcompute" / module, code / "labcompute" / module)
+        (code/"labcompute/__init__.py").touch()
+        script=code/"smoke.py"
         shutil.copy(__file__,script)
         sentinel=sandbox/"sentinel"
         sentinel.write_text("untouched")
