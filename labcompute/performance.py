@@ -230,7 +230,8 @@ class Performance:
                 nic = Path('/sys/class/net')/name
                 speed = number(read(nic/'speed'))
                 devices.append(device('net:'+name,'network',name,dict(model=self.pci.get((nic/'device').resolve().name),
-                    speed=speed if speed and speed>0 else None,state=row['state']),
+                    speed=speed if speed and speed>0 else None,state=row['state'],
+                    interface=row.get('kind')),
                     dict(rx=row['receive_bytes_per_second'],tx=row['send_bytes_per_second'])))
             if self.gpu_time is None or now - self.gpu_time >= 2:
                 self.gpus = []

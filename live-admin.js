@@ -15,14 +15,17 @@ export async function accountsView({user,signal}){
 const textState=v=>v===true?t('已连接','Available'):v===false?t('未配置或不可用','Unavailable'):esc(v?.reason??v?.state??v??'—');
 function storagePanel(storage){
   const s=storage??{}, unknown=t('当前未取得读数','Reading unavailable');
-  const table=(headers,rows)=>'<div style="overflow-x:auto"><table class="live-table"><thead><tr>'+headers.map(h=>'<th>'+esc(h)+'</th>').join('')+'</tr></thead><tbody>'+rows.map(row=>'<tr>'+row.map(cell=>'<td>'+esc(cell??'—')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
-  return '<section class="live-card"><h2>'+t('磁盘与存储','Disks and storage')+'</h2><h3>'+t('文件系统','Filesystems')+'</h3>'+
+  const table=(headers,rows,numeric)=>'<div class="inventory-scroll"><table class="inventory-table"><thead><tr>'+
+    headers.map((h,i)=>'<th scope="col" class="'+(numeric.includes(i)?'quantity':'')+'">'+esc(h)+'</th>').join('')+
+    '</tr></thead><tbody>'+rows.map(row=>'<tr><th scope="row">'+esc(row[0]??'—')+'</th>'+row.slice(1).map((cell,i)=>
+      '<td class="'+(numeric.includes(i+1)?'quantity':'')+'">'+esc(cell??'—')+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  return '<section class="live-card storage-inventory"><h2>'+t('存储清单','Storage inventory')+'</h2><h3>'+t('文件系统','Filesystems')+'</h3>'+
     (s.volumes?.length?table([t('挂载点','Mount'),t('设备','Device'),t('已用','Used'),t('可用','Available'),t('容量','Capacity')],
-    s.volumes.map(v=>[v.mount+(s.project_mount===v.mount?t(' · 项目所在卷',' · Project volume'):''),v.device,humanBytes(v.usage?.used),humanBytes(v.usage?.free),humanBytes(v.usage?.total)])):empty(unknown))+
+    s.volumes.map(v=>[v.mount+(s.project_mount===v.mount?t(' · 项目所在卷',' · Project volume'):''),v.device,humanBytes(v.usage?.used),humanBytes(v.usage?.free),humanBytes(v.usage?.total)]),[2,3,4]):empty(unknown))+
     '<details><summary>'+t('块设备与分区','Block devices and partitions')+'</summary>'+
-    table([t('设备','Device'),t('上级设备','Parent'),t('类型','Type'),t('容量','Capacity')],(s.devices??[]).map(d=>[d.name,d.parent,d.type,humanBytes(d.size)]))+'</details><h3>'+
+    table([t('设备','Device'),t('上级设备','Parent'),t('类型','Type'),t('容量','Capacity')],(s.devices??[]).map(d=>[d.name,d.parent,d.type,humanBytes(d.size)]),[3])+'</details><h3>'+
     t('RAID 控制器物理盘','Physical drives behind RAID')+'</h3>'+
-    (s.raid?.drives?.length?table([t('槽位','Slot'),t('型号','Model'),t('容量','Capacity'),t('状态','State')],s.raid.drives.map(d=>[d.slot,d.model,d.size,d.state])):empty(t('尚未读取到 RAID 控制器的物理盘清单。','Physical drive inventory is unavailable.')))+'</section>';
+    (s.raid?.drives?.length?table([t('槽位','Slot'),t('控制器','Controller'),t('型号','Model'),t('接口','Interface'),t('容量','Capacity'),t('状态','State')],s.raid.drives.map(d=>[d.slot,d.controller,d.model,d.interface,d.size,d.state]),[4]):empty(t('尚未读取到 RAID 控制器的物理盘清单。','Physical drive inventory is unavailable.')))+'</section>';
 }
 const nodeFact=(k,v)=>'<div><dt>'+esc(k)+'</dt><dd>'+v+'</dd></div>';
 function auditPanel(items){
@@ -82,9 +85,11 @@ const netStates={
 function networkRows(rows){
   const rate=n=>n==null?'—':esc(humanBytes(n))+'/s';
   const hasTraffic=n=>Number(n.received_bytes>0||n.sent_bytes>0);
-  return [...rows].sort((a,b)=>Number(b.state==='up')-Number(a.state==='up')||hasTraffic(b)-hasTraffic(a)||a.name.localeCompare(b.name)).map(n=>{
+  const rank=n=>n.kind==='loopback'||n.name==='lo'?4:n.kind==='virtual_nic'?2:n.state==='up'?0:3;
+  const kindLabels={physical_nic:t('物理','Physical'),virtual_nic:t('虚拟','Virtual'),loopback:t('回环','Loopback')};
+  return [...rows].sort((a,b)=>rank(a)-rank(b)||hasTraffic(b)-hasTraffic(a)||a.name.localeCompare(b.name)).map(n=>{
     const state=netStates[n.state]??netStates.unknown;
-    return '<tr><th scope="row">'+esc(n.name)+'</th><td><span class="live-pill '+(n.state==='up'?'good':'')+'">'+t(...state)+'</span></td>'+
+    return '<tr><th scope="row">'+esc(n.name)+'</th><td><span class="live-pill '+(n.state==='up'?'good':'')+'">'+t(...state)+'</span>'+(kindLabels[n.kind]?'<small class="nic-type">'+kindLabels[n.kind]+'</small>':'')+'</td>'+
       '<td class="net-rate">'+rate(n.receive_bytes_per_second)+'</td><td class="net-rate">'+rate(n.send_bytes_per_second)+'</td>'+
       '<td>'+esc(humanBytes(n.received_bytes))+'</td><td>'+esc(humanBytes(n.sent_bytes))+'</td></tr>';
   }).join('');
@@ -99,7 +104,7 @@ function networkPanel(node){
   const rows=Array.isArray(node.network)?node.network:[];
   const columns=[t('网卡','Interface'),t('连接状态','Link'),t('↓ 接收速率','↓ Receive rate'),t('↑ 发送速率','↑ Send rate'),t('累计接收','Received total'),t('累计发送','Sent total')];
   return '<section class="live-card live-network" data-network-panel aria-labelledby="network-title">'+
-    '<div class="sectionhead"><h2 id="network-title">'+t('主机网络','Host network')+'</h2>'+
+    '<div class="sectionhead"><h2 id="network-title">'+t('网卡统计','Interface statistics')+'</h2>'+
     (node.network_sampled_at?btn('ops-network-refresh',t('刷新网卡','Refresh interfaces')):'')+'</div>'+
     '<p data-net-time>'+esc(networkTime(node.network_sampled_at,node.network_sample_interval_seconds))+'</p>'+
     '<div class="table-wrap net-table" role="region" aria-labelledby="network-title" tabindex="0"><table><thead><tr>'+
@@ -157,10 +162,61 @@ export async function opsView({signal,user,route}){
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('受管容器','Managed containers')+'</h2><span class="live-pill">'+textState(cap.portainer)+'</span></div>'+(cap.portainer&&templates.length?btn('ops-create',t('从模板创建容器','Create from template'),'',true):'')+
     (containers.length?containers.map(c=>'<article class="live-entry"><strong>'+esc(c.name??c.id)+'</strong><small>'+esc(c.image)+' · '+esc(c.state)+'</small><div class="actions">'+(cap.portainer===true?btn('ops-gpu-detail',t('查看 GPU 绑定','View GPU bindings'),c.id)+btn('ops-container',String(c.state).toLowerCase()==='running'?t('停止','Stop'):t('启动','Start'),c.id,false,'data-operation="'+(String(c.state).toLowerCase()==='running'?'stop':'start')+'"'):'')+'</div></article>').join(''):empty(t('暂无受管容器。','No managed containers.')))+'</section></div>'+imageInventory(info.images??[]);
+  const powerDesktop=Boolean(window.chrome?.webview&&navigator.userAgent.includes('LabComputePower/1'));
+  const wakeSetup=user.role==='owner' && powerDesktop?btn('ops-wake-setup',t('配置远程开机','Configure remote startup')):'';
+  const lastPower=(info.audit??[]).find(row=>row.target===node.hostname&&/^power\.(poweroff|reboot)\.(accepted|failed|requested)$/.test(row.action));
+  const powerReceipts={accepted:t('已受理','Accepted'),failed:t('失败','Failed'),requested:t('已提交，等待回执','Submitted, awaiting acknowledgment')};
+  const receipt=lastPower?'<p>'+esc(localTime(lastPower.created))+' · '+(lastPower.action.includes('.poweroff.')?t('关机','Shutdown'):t('重启','Reboot'))+' · '+powerReceipts[lastPower.action.split('.').at(-1)]+'</p>':'';
   return heading+perf('power')+
     '<section class="live-card"><div class="sectionhead"><h2>'+t('整机电源监测','Chassis power monitoring')+'</h2><span class="live-pill">'+esc(powerReasons[power.status]??(power.status==='ready'?t('已采样','Sampled'):t('未知','Unknown')))+'</span></div>'+
     '<dl class="live-facts">'+nodeFact(t('整机瞬时功耗','Chassis input power'),Number.isFinite(power.watts)?power.watts+' W':'—')+(power.supplies?.length?power.supplies.map(p=>nodeFact(esc(p.name),esc([p.status,p.reading].filter(Boolean).join(' · ')))).join(''):nodeFact(t('电源模块状态','Power supply status'),t('暂无模块读数','No module readings')))+(user.role==='owner'?nodeFact(t('关机和重启','Shutdown and restart'),cap.power?t('已启用','Enabled'):t('服务器未启用电源控制','Host power controls are disabled')):'')+'</dl>'+
-    (user.role==='owner'?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+btn('ops-power',t('关闭服务器','Shut down server'),node.hostname,false,'data-operation="poweroff" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+'</div>':'')+'</section>';
+    (user.role==='owner'?'<div class="actions">'+btn('ops-power',t('重启服务器','Reboot host'),node.hostname,false,'data-operation="reboot" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+btn('ops-power',t('关闭服务器','Shut down server'),node.hostname,false,'data-operation="poweroff" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'))+wakeSetup+'</div>':'')+receipt+'<p class="live-hint" data-power-outcome role="status">'+t('群主可在 Windows 桌面端配置管理控制器（BMC）。服务器离线后，从桌面连接页选择“远程开机”，查询机箱状态并开机。','Owners can configure a management controller (BMC) in the Windows desktop app. When the server is offline, use Remote startup on the connection screen to check chassis power and start the host.')+'</p></section>';
+}
+let driverCache;
+function driverDialog(){
+  const loading=t('正在查询 Ubuntu 适配的驱动包…','Checking compatible Ubuntu driver packages…');
+  modal({name:t('服务器 NVIDIA 驱动','Server NVIDIA driver'),
+    fields:'<dl class="live-facts"><div><dt>'+t('当前运行的驱动','Active driver')+'</dt><dd data-running-driver>…</dd></div></dl>'+
+      '<div data-driver-list aria-live="polite"></div><p class="live-hint">'+t('当前项目可以使用 GPU 时，保留现有驱动。需要升级时优先考虑 Ubuntu 推荐包，保存后由维护人员在维护窗口安装。','Keep the active driver if the project can use its GPU. For an upgrade, prefer the Ubuntu recommendation. The operator installs the saved selection during maintenance.')+'</p>',
+    submit:t('保存维护版本','Save maintenance selection'),
+    init:(dialog,form)=>{
+      const slot=form.querySelector('[data-driver-list]'),save=form.querySelector('[type=submit]');
+      const current=form.querySelector('[data-running-driver]');
+      api('/compute/software').then(data=>current.textContent=data.driver_version||t('未检测到','Not detected'),
+        ()=>current.textContent=t('读取失败','Unavailable'));
+      async function populate(force){
+        save.disabled=true;
+        slot.setAttribute('aria-busy','true');
+        slot.textContent=loading;
+        try{
+          let data=driverCache?.data;
+          if(force||!data||Date.now()-driverCache.time>60000)data=await api('/ops/drivers');
+          if(!slot.isConnected)return;
+          driverCache={data,time:Date.now()};
+          const recommended=data.recommended||[];
+          const choices=data.candidates.map(pkg=>[pkg,pkg+(recommended.includes(pkg)?t(' · Ubuntu 推荐',' · Ubuntu recommended'):'')]);
+          const preferred=data.candidates.includes(data.pending)?data.pending:recommended.length===1?recommended[0]:'';
+          slot.innerHTML='<p>'+t('已登记的维护版本','Recorded selection')+' · <strong>'+esc(data.pending||t('无','None'))+'</strong></p>'+
+            (choices.length?field(t('硬件适配的驱动包','Compatible driver packages'),select('driver',[[ '',t('请选择驱动包','Select a package')],...choices],preferred,'required')):
+            empty(data.available===false?t('节点缺少 ubuntu-drivers。','ubuntu-drivers is unavailable on the node.'):t('Ubuntu 未报告匹配的驱动包。','Ubuntu reported no matching packages.')))+
+            '<button type="button" class="btn" data-driver-refresh>'+t('重新检测','Check again')+'</button>';
+          save.disabled=!choices.length;
+        }catch(error){
+          if(!slot.isConnected)return;
+          slot.innerHTML='<p>'+t('驱动列表读取失败。','Could not load the driver list.')+'</p><button type="button" class="btn" data-driver-refresh>'+t('重试','Retry')+'</button>';
+        }finally{slot.removeAttribute('aria-busy')}
+      }
+      slot.onclick=e=>{if(e.target.closest('[data-driver-refresh]'))void populate(true)};
+      void populate(false);
+    },
+    onSave:async f=>{
+      const pkg=val(f,'driver');
+      if(!pkg)throw Error(t('请选择驱动包。','Select a driver package.'));
+      await api('/ops/drivers',{method:'POST',body:{package:pkg}});
+      driverCache=null;
+      toast(t('驱动维护版本已保存','Driver selection saved'));
+    }
+  });
 }
 export async function adminAction(action,id,el,{refresh}){
   if(action==='account-new'){
@@ -184,13 +240,12 @@ export async function adminAction(action,id,el,{refresh}){
       field(t('容器名称','Container name'),input('name','','text','required maxlength="63" autocomplete="off"')),onSave:async f=>{
         await api('/ops/containers',{method:'POST',body:{template:val(f,'template'),name:val(f,'name').trim()}});await refresh()}});return;
   }
+  if(action==='ops-wake-setup'){
+    window.chrome?.webview?.postMessage({type:'power-setup'});return;
+  }
   if(action==='ops-driver'){
-    const data=await api('/ops/drivers');
-    const choices=data.candidates.map(n=>[n,n]);
-    const status=data.pending?'<p>'+t('已登记的维护版本','Recorded maintenance selection')+' · '+esc(data.pending)+'</p>':'';
-    const hint='<p>'+t('保存后由维护人员在维护窗口安装。','The operator installs the selected driver during a maintenance window.')+'</p>';
-    modal({name:t('服务器 NVIDIA 驱动','Server NVIDIA driver'),fields:status+hint+(choices.length?field(t('硬件适配的驱动包','Compatible driver packages'),select('driver',choices,data.pending)):empty(t('Ubuntu 未报告适配此硬件的驱动包。','Ubuntu reported no matching driver packages.'))),
-      ...(choices.length?{submit:t('保存维护版本','Save maintenance selection'),onSave:async f=>{await api('/ops/drivers',{method:'POST',body:{package:val(f,'driver')}});toast(t('驱动维护版本已保存','Driver selection saved'))}}:{})});return;
+    driverDialog();
+    return;
   }
   if(action.startsWith('ops-')){
     const operation=el.dataset.operation,power=action==='ops-power';
@@ -209,6 +264,20 @@ export async function adminAction(action,id,el,{refresh}){
         if(needsPassword){
           body.password=val(f,'password');
           if(!body.password)throw Error(t('请输入群主电源确认密码。','Enter the owner power confirmation password.'));
+        }
+        if(power){
+          const outcome=document.querySelector('[data-power-outcome]');
+          let message;
+          try{
+            await api(path,{method:'POST',body});
+            message=(operation==='reboot'?t('重启请求已受理。','Reboot request accepted.'):t('关机请求已受理。','Shutdown request accepted.'))+
+              t('连接可能随后断开，机箱状态需通过带外管理确认。','The connection may close. Check chassis state through the management controller.');
+          }catch(error){
+            if(error.status!==0)throw error;
+            message=t('连接中断，未收到服务器回执。请核实机箱状态后再决定是否重试。','Connection interrupted before acknowledgment. Check chassis state before retrying.');
+          }
+          if(outcome)outcome.textContent=message;
+          toast(message);return;
         }
         await api(path,{method:'POST',body});
         toast(t('操作已提交','Operation submitted'));await refresh();

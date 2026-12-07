@@ -203,3 +203,48 @@ a.btn.primary:hover{background:var(--primary-hover);color:var(--btn-ink)}
 .sidebar :is(.workspace-tree,.tree-settings) .navlink:after{display:none}
 .sidebar :is(.workspace-tree,.tree-settings) .nav-label{white-space:normal;min-width:0;flex:1}
 @media(max-width:900px){.catalog .catalog-row{grid-template-columns:32px minmax(0,1fr)}.catalog-row .field,.catalog-row [data-archive]{grid-column:2}.catalog-tools>.live-filters{max-width:100%}}
+
+.perf-panel {
+  --monitor-cpu:#66bdea; --monitor-memory:#c09aff; --monitor-disk:#8ac77c;
+  --monitor-network:#f3ac70; --monitor-gpu:#a8a5ff; --monitor-power:#e9c46d;
+}
+[data-theme=light] .perf-panel {
+  --monitor-cpu:#126084; --monitor-memory:#74449c; --monitor-disk:#3a742c;
+  --monitor-network:#aa501d; --monitor-gpu:#514792; --monitor-power:#875d14;
+}
+.monitor-layout {grid-template-columns:clamp(154px,19%,225px) minmax(0,1fr);gap:22px}
+.monitor-layout nav {max-height:58vh;gap:2px}
+.monitor-layout nav button {justify-content:flex-start;padding:9px 8px;gap:10px;border-radius:5px;min-height:54px}
+.monitor-layout nav i {width:45px;height:30px;background:var(--panel)}
+.monitor-layout nav strong {font-size:.96rem}
+.monitor-layout nav small {color:var(--soft);font-size:.79rem}
+.monitor-layout .device-tile {border:0;border-radius:0;padding:3px 0;--trace-alt:var(--soft)}
+.monitor-layout .device-tile>h4 {font-size:clamp(1.05rem,1.5vw,1.45rem);margin:0 0 14px}
+.monitor-layout .meter-grid {height:clamp(105px,17vh,205px);border:1px solid color-mix(in srgb,var(--plot) 70%,var(--line));background-size:8.33% 20%;background-image:linear-gradient(to right,color-mix(in srgb,var(--plot) 16%,transparent) 1px,transparent 1px),linear-gradient(to top,color-mix(in srgb,var(--plot) 16%,transparent) 1px,transparent 1px)}
+.monitor-layout .core-meter .meter-grid {height:46px;background-size:20% 25%}
+.monitor-layout .core-grid {gap:6px}
+.monitor-layout .core-meter figcaption {font-size:.72rem}
+.monitor-layout .hardware-specs {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(135px,100%),1fr));gap:10px 16px;border-top:1px solid var(--line);padding-top:12px}
+.monitor-layout .hardware-specs div {min-width:0}
+.monitor-layout .hardware-specs dt {color:var(--soft);font-weight:600}
+.monitor-layout .hardware-specs dd {color:var(--text);font-weight:650}
+.monitor-layout .metric-switch {margin-bottom:12px}
+.storage-inventory h3,.storage-inventory details {margin:20px 0 8px}
+.storage-inventory summary {font-weight:650;cursor:pointer;margin-bottom:8px}
+.inventory-scroll,.live-network .net-table {overflow:auto;border:1px solid var(--line);border-radius:6px}
+.inventory-table,.live-network table {width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.inventory-table :is(th,td),.live-network .net-table :is(th,td) {padding:9px 14px;border:0;border-bottom:1px solid var(--line);font-size:.9rem;text-align:start;vertical-align:middle}
+.inventory-table th,.live-network .net-table th {font-weight:650}
+.inventory-table thead th,.live-network .net-table thead th {background:var(--raised);color:var(--soft)}
+.inventory-table td,.live-network .net-table td {font-weight:550}
+.inventory-table tbody tr:last-child>*,.net-table tbody tr:last-child>* {border-bottom:0}
+.inventory-table .quantity,.live-network .net-table tr>:nth-child(n+3) {text-align:end;white-space:nowrap}
+.inventory-table tbody tr:hover,.live-network tbody tr:hover {background:var(--raised)}
+@media(max-width:900px) {
+  .monitor-layout {grid-template-columns:minmax(0,1fr);gap:14px}
+  .monitor-layout nav {max-width:100%;flex-direction:row;overflow:auto}
+  .monitor-layout nav button {flex:none}
+  .monitor-layout nav i {width:34px;height:25px}
+}
+
+.nic-type {display:block;color:var(--soft);font-size:.76rem;font-weight:550}

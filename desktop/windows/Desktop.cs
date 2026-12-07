@@ -144,6 +144,8 @@ namespace LabCompute.Desktop {
             invite.Click+=async(s,e)=>await ImportInvitation(); stack.Controls.Add(invite);
             var changeServer=new Button{Text="切换 SSH 服务器…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
             changeServer.Click+=(s,e)=>ConfigureSsh(true);stack.Controls.Add(changeServer);
+            stack.Controls.Add(wake);wake.Click+=(s,e)=>OpenChassis();
+            address.TextChanged+=(s,e)=>RefreshWake();
             stack.Controls.Add(note);
             enter.Margin = new Padding(3,18,3,3); stack.Controls.Add(enter);
             connect.Controls.Add(stack);
@@ -193,11 +195,11 @@ namespace LabCompute.Desktop {
             view=NewView();
             Controls.Add(view);
             Text="LabCompute · "+ssh.Name+" · 未连接";
-            ShowConnection("到 "+ssh.Destination+" 的 SSH 连接已断开。点击“连接服务器”重试。");
+            ShowConnection("到 "+ssh.Destination+" 的 SSH 连接已断开。机箱电源状态未知。点击“连接服务器”重试。");
         }
         void ShowConnection(string message) {
             if(closing)return;
-            CancelAi();view.Visible=false; connect.Visible=true; note.Text=message;
+            CancelAi();view.Visible=false; connect.Visible=true; note.Text=message;RefreshWake();
             if(address.ReadOnly) enter.Focus(); else {address.Focus();address.SelectAll();}
         }
         bool maximized;
@@ -223,7 +225,7 @@ namespace LabCompute.Desktop {
         static void Configure(CoreWebView2 core) {
             core.Settings.AreHostObjectsAllowed=false;
             core.Settings.IsWebMessageEnabled=false;
-            core.Settings.UserAgent += " LabComputeDesktop/1.0";
+            core.Settings.UserAgent += " LabComputeDesktop/1.0 LabComputePower/1";
             core.PermissionRequested += (s,e) => { e.State=CoreWebView2PermissionState.Deny; };
         }
         async Task OpenServer() {

@@ -537,20 +537,27 @@ class DriverSelection(BaseModel):
     package: str
 
 
+def _driver_catalog():
+    from subprocess import SubprocessError
+    from .gpu_software import driver_catalog
+    try:
+        return driver_catalog()
+    except (OSError, SubprocessError) as exc:
+        raise HTTPException(503, 'Ubuntu driver discovery failed.') from exc
+
+
 @router.get('/ops/drivers')
 def drivers(request: Request):
     manager(request)
-    from .gpu_software import driver_candidates
     with closing(core(request).connect()) as db:
         row = db.execute("SELECT target FROM audit_core WHERE action='driver.select' ORDER BY seq DESC LIMIT 1").fetchone()
-    return {'candidates':driver_candidates(), 'pending':row['target'] if row else None}
+    return {**_driver_catalog(), 'pending':row['target'] if row else None}
 
 
 @router.post('/ops/drivers')
 def select_driver(request: Request, body: DriverSelection):
     user = manager(request)
-    from .gpu_software import driver_candidates
-    if body.package not in driver_candidates():
+    if body.package not in _driver_catalog()['candidates']:
         raise HTTPException(422, 'Select a driver reported by Ubuntu for this hardware.')
     audit(request, user, 'driver.select', body.package)
     return {'pending':body.package}

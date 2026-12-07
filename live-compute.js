@@ -245,9 +245,11 @@ function softwarePanel(context){
     fact(t('NVIDIA 驱动','NVIDIA driver'),version(node?.driver_version))+
     fact(t('驱动支持的最高 CUDA 版本','Maximum CUDA supported by driver'),version(node?.cuda_driver_max))+
     fact(t('节点 CUDA Toolkit（nvcc）','Node CUDA Toolkit (nvcc)'),version(node?.cuda_toolkit))+'</dl>'+
+    '<p class="live-hint">'+t('日常运行 PyTorch，可在项目中选择适配 GPU 的 PyTorch 构建，并保留默认 Toolkit。上方的 CUDA 版本表示驱动支持能力；项目实际使用的构建见下方。','For PyTorch workloads, choose a GPU-enabled build for the project and keep the default toolkit. The driver CUDA level describes driver support; select a project to inspect its build.')+'</p>'+
     (picker||project?'<div class="project-build">'+picker+(project?'<dl class="live-facts">'+
       fact(t('项目 PyTorch 构建版本','Project PyTorch build'),version(build?.version))+
-      fact(t('PyTorch 编译使用的 CUDA','CUDA used to build PyTorch'),torchBuildLabel(build))+'</dl>':'')+'</div>':'')+'</section>';
+      fact(t('PyTorch 编译使用的 CUDA','CUDA used to build PyTorch'),torchBuildLabel(build))+
+      fact(t('项目 CUDA Toolkit 设置','Project toolkit setting'),esc(project.cuda_toolkit||t('使用运行环境默认设置','Runtime default')))+'</dl>':'')+'</div>':'')+'</section>';
 }
 async function readSoftware(context){
   const requested=context.route.p.get('target');

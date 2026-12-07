@@ -4,9 +4,9 @@ const {withPortalBrowser,newPassword} = require('./browser-smoke.cjs');
 withPortalBrowser(async(browser,base)=>{
   const page = await browser.newPage();
   const host = 'fixture-node', password = newPassword();
-  let needsPassword = true, deny = true;
+  let needsPassword = true, deny = true, role='owner';
   const submissions = [];
-  await page.route('**/api/auth/me',route=>route.fulfill({json:{user:{id:'fixture',label:'Fixture',role:'owner'}}}));
+  await page.route('**/api/auth/me',route=>route.fulfill({json:{user:{id:'fixture',label:'Fixture',role}}}));
   await page.route('**/api/ops/performance',route=>route.fulfill({json:{devices:[]}}));
   await page.route('**/api/ops',route=>route.fulfill({json:{node:{hostname:host},capabilities:{power:true,power_password:needsPassword}}}));
   await page.route('**/api/ops/power/*',route=>{
@@ -45,5 +45,26 @@ withPortalBrowser(async(browser,base)=>{
   await submit.click();
   await dialog.waitFor({state:'hidden'});
   assert.deepEqual(submissions.at(-1),{action:'reboot',body:{confirm:host}});
+  await page.route('**/api/ops/power/poweroff',r=>r.abort('connectionreset'));
+  await page.locator('[data-operation="poweroff"]').click();
+  await hostname.fill(host);
+  await submit.click();
+  await dialog.waitFor({state:'hidden'});
+  await page.locator('[data-power-outcome]').filter({hasText:'未收到服务器回执'}).waitFor();
+  assert.equal(await page.locator('[data-action=ops-wake-setup]').count(),0);
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' LabComputeDesktop/1.0 LabComputePower/1'});
+    window.powerEvents=[];
+    window.chrome.webview={postMessage:m=>window.powerEvents.push(m.type),addEventListener:()=>{}};
+  });
+  await page.reload();
+  await page.locator('[data-action=ops-wake-setup]').click();
+  assert.ok(await page.evaluate(()=>window.powerEvents.includes('power-setup')));
+  role='admin';await page.reload();
+  await page.locator('[data-power-outcome]').waitFor();
+  assert.equal(await page.locator('[data-action=ops-wake-setup]').count(),0);
+  role='member';await page.reload();
+  await page.waitForFunction(()=>window.powerEvents.includes('power-session'));
+  assert.equal(await page.locator('[data-action=ops-wake-setup]').count(),0);
   console.log('PASS both power dialogs, validation, broker denial, retry and hostname-only mode (mocked actions).');
 }).catch(error=>{console.error(error);process.exitCode=1});

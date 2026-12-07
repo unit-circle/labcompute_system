@@ -16,7 +16,7 @@ namespace LabCompute.Desktop {
         DateTime lastCompletion=DateTime.MinValue;
         bool inspectingSettings;
         void CancelAi(){if(pendingAi!=null)pendingAi.Cancel();}
-        async Task<string> Account(Uri origin){
+        async Task<string> Account(Uri origin,bool ownerOnly=false){
             if(origin==null || !view.Visible || view.CoreWebView2==null)return null;
             var identity=new Uri(origin,"api/auth/me");
             var cookies=await view.CoreWebView2.CookieManager.GetCookiesAsync(identity.AbsoluteUri);
@@ -28,7 +28,8 @@ namespace LabCompute.Desktop {
                     if(!res.IsSuccessStatusCode || server!=origin)return null;
                     object result=codec.DeserializeObject(await res.Content.ReadAsStringAsync());
                     object user=Completion.Field(result,"user");
-                    if(Object.Equals(Completion.Field(user,"must_change_password"),true))return null;
+                    if(Object.Equals(Completion.Field(user,"must_change_password"),true) ||
+                        (ownerOnly && !Object.Equals(Completion.Field(user,"role"),"owner")))return null;
                     return Completion.Field(user,"id") as string;
                 }
             }
@@ -65,6 +66,9 @@ namespace LabCompute.Desktop {
                 string payload=e.WebMessageAsJson;if(payload.Length>32000)return;
                 var msg=codec.DeserializeObject(payload);
                 type=Completion.Field(msg,"type") as string;id=Completion.Field(msg,"id") as string;
+                if(type=="power-setup"){await ConfigureChassis(origin);return;}
+                if(type=="power-session"){await SyncPowerAccess(origin);return;}
+                if(type=="power-signout"){powerEpoch++;SetPowerAccess(PowerPath(origin),null);return;}
                 if(type=="project-link-close"){
                     ReleaseLink();if(ssh!=null)ssh.CloseNotebooks();
                     foreach(Form tool in OwnedForms)tool.Close();return;
@@ -120,6 +124,7 @@ namespace LabCompute.Desktop {
                 if(member==await Account(origin))reply(new{type="ai-result",id=id,text=text});
             }catch(OperationCanceledException){if(type=="ai-complete")reply(new{type="ai-result",id=id,text=""});}
             catch(Exception ex){
+                if(type=="power-setup" && !closing)MessageBox.Show(this,"远程开机配置失败，请核对工作区连接和本机设置目录权限。","远程开机");
                 if(type=="notebook-forward")reply(new{type="notebook-port",id=id,port=0,error=ex is System.IO.IOException?ex.Message:"项目转发未建立。请检查服务器版本、项目会话和端口是否被占用。"});
                 if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=Completion.IsTlsFailure(ex)?"TLS":ex is InvalidOperationException?ex.Message:"无法连接 AI 厂商，请检查网络或个人配置。"});
                 if(type=="ai-status")reply(new{type="ai-status",id=id,enabled=false,account=(string)null});

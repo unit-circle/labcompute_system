@@ -15,6 +15,7 @@ let user=null,ctx=null,request=null,menu=false,serial=0,poll=null,sessionEnded=f
 let detectedGpuPreferences=false,pendingRun=null;
 function acceptSession(result){
   user=result.user;
+  if(navigator.userAgent.includes('LabComputePower/1'))window.chrome?.webview?.postMessage({type:'power-session'});
   detectedGpuPreferences=result.capabilities?.detected_gpu_preferences===true;
   sessionEnded=false;
   if(!user.must_change_password && navigator.userAgent.includes('LabComputeDesktop'))
@@ -43,6 +44,7 @@ function decorate(){
   document.querySelector('#skip-main').textContent=t('跳至主要内容','Skip to content');paint();mountArt(shell);
 }
 function login(message='',offline=false){
+  if(!offline&&navigator.userAgent.includes('LabComputePower/1'))window.chrome?.webview?.postMessage({type:'power-signout'});
   window.chrome?.webview?.postMessage({type:'project-link-close'});
   clearTimeout(poll);ctx=null;request?.abort();closeModal();clearDraft();menu=false;document.body.classList.remove('menu-open');
   shell.removeAttribute('aria-busy');document.title='LabCompute · '+t('登录','Sign in');

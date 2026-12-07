@@ -22,6 +22,7 @@ class Interface:
     state: str
     received: int | None
     sent: int | None
+    kind: str | None = None
 
 
 def _read_sysfs(path):
@@ -58,7 +59,15 @@ def _linux_interface(net, name, received, sent):
     index = _read_sysfs(directory / "ifindex")
     # A recreated interface can have the same name and a different ifindex.
     label = os.fsencode(name).decode("utf-8", "replace")
-    return Interface(index or name, label, state if state in STATES else "unknown", received, sent)
+    kind = None
+    if directory.exists():
+        if name == "lo":
+            kind = "loopback"
+        elif (directory / "device").exists():
+            kind = "physical_nic"
+        elif "/virtual/net/" in directory.resolve().as_posix():
+            kind = "virtual_nic"
+    return Interface(index or name, label, state if state in STATES else "unknown", received, sent, kind)
 
 
 # Windows SDK netioapi.h: MIB_IF_ROW2 followed by the aligned, variable-sized
@@ -162,6 +171,8 @@ class NetworkSampler:
                 rows.append({"name": interface.name, "state": interface.state, "received_bytes": interface.received,
                              "sent_bytes": interface.sent, "receive_bytes_per_second": incoming,
                              "send_bytes_per_second": outgoing})
+                if interface.kind:
+                    rows[-1]["kind"] = interface.kind
             rows.sort(key=lambda row: (row["state"] != "up", row["name"].casefold()))
             self.previous = {item.key: item for item in interfaces}
             self.timestamp = now

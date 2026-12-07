@@ -1,0 +1,67 @@
+using System;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace LabCompute.Desktop {
+    sealed partial class Workspace {
+        readonly Button wake=new Button {Text="远程开机…",Visible=false,AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=System.Drawing.Color.WhiteSmoke};
+        bool configuringChassis;
+        public sealed class ChassisProfile {
+            public string Address {get;set;}
+            public string Owner {get;set;}
+            public bool Enabled {get;set;}
+        }
+        string PowerPath(Uri origin) {
+            if(settingsRoot==null)return null;
+            if(ssh!=null)return Path.Combine(settingsRoot,"SSH",ssh.ProfileId,"chassis.json");
+            if(origin==null && !Program.AcceptAddress(address.Text.Trim(),out origin))return null;
+            using(var hash=SHA256.Create()){
+                string id=BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(origin.AbsoluteUri))).Replace("-","");
+                return Path.Combine(settingsRoot,"HTTPS",id,"chassis.json");
+            }
+        }
+        ChassisProfile ReadPower(string path){
+            try{return path!=null && File.Exists(path)?codec.Deserialize<ChassisProfile>(File.ReadAllText(path)):null;}
+            catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}
+            catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}
+        }
+        void RefreshWake(){wake.Visible=HasWake(PowerPath(null));}
+        bool HasWake(string path){var p=ReadPower(path);return p!=null && p.Enabled && !String.IsNullOrEmpty(p.Address);}
+        void SetPowerAccess(string path,string owner){
+            var p=ReadPower(path);if(p==null)return;
+            bool enabled=owner!=null && p.Owner==owner;
+            if(p.Enabled!=enabled){p.Enabled=enabled;NetworkOptions.Save(path,p);}
+            RefreshWake();
+        }
+        int powerEpoch;
+        async Task SyncPowerAccess(Uri origin){
+            int epoch=++powerEpoch;
+            string path=PowerPath(origin);if(ReadPower(path)==null)return;
+            string owner=await Account(origin,true);
+            if(epoch==powerEpoch && origin==server && view.Visible)SetPowerAccess(path,owner);
+        }
+        async Task ConfigureChassis(Uri origin){
+            if(configuringChassis)return;
+            configuringChassis=true;
+            try{
+                string path=PowerPath(origin),owner=await Account(origin,true);
+                if(owner==null || server!=origin || !view.Visible)return;
+                var profile=ReadPower(path);
+                using(var dialog=new ChassisPowerDialog(profile==null?"":profile.Address,true)){
+                    if(dialog.ShowDialog(this)!=DialogResult.OK)return;
+                    if(await Account(origin,true)!=owner || server!=origin || !view.Visible || PowerPath(origin)!=path)return;
+                    NetworkOptions.Save(path,new ChassisProfile{Address=dialog.Address,Owner=owner,Enabled=true});
+                    RefreshWake();MessageBox.Show(this,"此电脑的连接页已启用“远程开机”。","远程开机");
+                }
+            }finally{configuringChassis=false;}
+        }
+        void OpenChassis(){
+            var p=ReadPower(PowerPath(null));
+            if(p==null||!p.Enabled||view.Visible)return;
+            using(var dialog=new ChassisPowerDialog(p.Address,false))dialog.ShowDialog(this);
+        }
+    }
+}

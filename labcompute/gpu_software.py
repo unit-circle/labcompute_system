@@ -30,7 +30,7 @@ def find_tool(name):
     return None
 
 
-def command(binary, *args, timeout=3):
+def command(binary, *args, timeout=3, required=False):
     try:
         result = subprocess.run([binary, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, check=True, timeout=timeout,
@@ -38,6 +38,8 @@ def command(binary, *args, timeout=3):
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         return result.stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
+        if required:
+            raise
         return ""
 
 
@@ -122,13 +124,15 @@ def checked_toolkit(version):
     return str(root)
 
 
-def driver_candidates():
+def driver_catalog():
     tool = find_tool('ubuntu-drivers')
     if not tool:
-        return []
-    found = set()
-    for line in command(tool, 'devices', timeout=20).splitlines():
+        return {'candidates': [], 'recommended': [], 'available': False}
+    found, recommended = set(), set()
+    for line in command(tool, 'devices', timeout=20, required=True).splitlines():
         match = re.match(r'^\s*driver\s*:\s*(nvidia-driver-[0-9]{3,4}(?:-server)?(?:-open)?)\s+-', line)
         if match:
             found.add(match[1])
-    return sorted(found)
+            if 'recommended' in line[match.end():].split():
+                recommended.add(match[1])
+    return {'candidates': sorted(found), 'recommended': sorted(recommended), 'available': True}

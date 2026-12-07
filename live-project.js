@@ -113,7 +113,7 @@ export async function filesView(p,path,signal){
 function cudaPicker(versions,current=''){
   const items=[['',t('使用运行环境默认设置','Use runtime default')],...(versions??[]).map(v=>[v,'CUDA Toolkit '+v])];
   if(current&&!items.some(([v])=>v===current))items.push([current,'CUDA '+current+' · '+t('未检测到','Unavailable')]);
-  return field('CUDA Toolkit',select('cuda_toolkit',items,current));
+  return field('CUDA Toolkit',select('cuda_toolkit',items,current))+'<p class="live-hint">'+t('只有编译 CUDA 源码或 PyTorch 扩展时，才需要选择已安装的 Toolkit。编译扩展时，优先匹配项目中 torch.version.cuda 的版本。','Select an installed toolkit when compiling CUDA code or PyTorch extensions. For extensions, prefer the version matching torch.version.cuda in this project.')+'</p>';
 }
 export async function projectAction(k,ctx){
   const {project,route,navigate,refresh}=ctx;

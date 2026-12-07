@@ -3,11 +3,21 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from labcompute.gpu_software import NodeSoftware, driver_versions, read_node_software
+from labcompute.gpu_software import NodeSoftware, driver_catalog, driver_versions, read_node_software
 from labcompute.torch_version import torch_build
 
 
 class GpuSoftwareTest(unittest.TestCase):
+    def test_driver_catalog_keeps_exact_ubuntu_recommendations(self):
+        listing = ("driver : nvidia-driver-580-server-open - distro non-free\n"
+                   "driver : nvidia-driver-595 - distro non-free recommended\n"
+                   "driver : xserver-xorg-video-nouveau - distro free builtin\n")
+        with patch("labcompute.gpu_software.find_tool", return_value="/usr/bin/ubuntu-drivers"), \
+             patch("labcompute.gpu_software.command", return_value=listing):
+            catalog = driver_catalog()
+        self.assertEqual(catalog["recommended"], ["nvidia-driver-595"])
+        self.assertEqual(catalog["candidates"], ["nvidia-driver-580-server-open", "nvidia-driver-595"])
+
     def test_driver_api_and_compiler_versions_remain_distinct(self):
         output = {"smi": "DRIVER version : Deprecated\nCUDA version : Deprecated\n"
                          "KMD version : 621.47\nCUDA UMD version : 13.5\n",
