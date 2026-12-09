@@ -88,7 +88,7 @@ def plan(command, directory, on_resolve=None):
         with tempfile.TemporaryDirectory(dir=directory) as tmp:
             path = Path(tmp) / 'index'
             fetch_archive('https://pypi.org/simple/' + quote(name) + '/', path, 32 * 1024**2,
-                          accept='application/vnd.pypi.simple.v1+json')
+                          accept='application/vnd.pypi.simple.v1+json', retry=True)
             try:
                 files = json.loads(path.read_bytes())['files']
             except (ValueError, KeyError, TypeError):
@@ -123,7 +123,7 @@ def plan(command, directory, on_resolve=None):
             raise HTTPException(422, f'PyPI does not provide verified wheel metadata for {wheel.filename}.')
         with tempfile.TemporaryDirectory(dir=directory) as tmp:
             path = Path(tmp) / 'metadata'
-            fetch_archive(wheel.url + '.metadata', path, 2 * 1024**2)
+            fetch_archive(wheel.url + '.metadata', path, 2 * 1024**2, retry=True)
             verify(path, wheel.metadata_digest)
             metadata = BytesHeaderParser().parsebytes(path.read_bytes())
         try:

@@ -135,6 +135,8 @@ async def _receive(app,uid,scope,project,kind,filename,source,label,url,command=
                 return {'package':assets.describe(existing),'applied':False,'preparation_error':None}
         if url is not None:
             callbacks={}
+            if command is not None:
+                callbacks['retry'] = True
             if job:
                 job.phase('downloading', filename)
                 callbacks['progress']=job.progress

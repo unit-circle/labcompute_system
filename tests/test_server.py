@@ -144,7 +144,8 @@ class TestSharedArchiveCommands(PortalCase):
         wheels=[Wheel(name,Version('1.0'),name,'https://example.org/'+name,hashlib.sha256(raw).hexdigest(),'')
                 for name in (first,'second.whl')]
         reading,release=threading.Event(),threading.Event()
-        def fetch(url,path,limit,*,progress):
+        def fetch(url,path,limit,*,progress,retry):
+            self.assertTrue(retry)
             if url.endswith('second.whl'):
                 raise HTTPException(502,'Archive host returned HTTP 503')
             progress(0,None)
@@ -187,7 +188,8 @@ class TestSharedArchiveCommands(PortalCase):
             url = 'https://files.pythonhosted.org/' + filename
             wheels[url] = (filename,raw)
             plan.append(Wheel(name,Version('1.0'),filename,url,hashlib.sha256(raw).hexdigest(),''))
-        def transfer(url,path,limit):
+        def transfer(url,path,limit,*,retry):
+            self.assertTrue(retry)
             filename, raw = wheels[url]
             path.write_bytes(raw)
             return filename
