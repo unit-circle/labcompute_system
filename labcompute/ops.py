@@ -375,6 +375,61 @@ def member_links(request:Request):
     return links(['ondemand'])
 
 
+def _capacity(path):
+    try:
+        usage = shutil.disk_usage(path)._asdict()
+        if os.name == 'posix':
+            directory = Path(path).resolve(strict=True)
+            for parent in (directory, *directory.parents):
+                if parent.is_mount():
+                    usage['mount'] = str(parent)
+                    break
+        return usage
+    except OSError:
+        return None
+
+
+def _personal_workspace():
+    """Opt-in inventory only. No credentials, client paths or arbitrary service names."""
+    configured = os.getenv('LABCOMPUTE_PERSONAL_ROOT', '')
+    if not configured or not Path(configured).is_absolute():
+        return None
+    root = Path(configured)
+    port = os.getenv('LABCOMPUTE_PERSONAL_LOCAL_PORT', '')
+    result = {'root': str(root), 'capacity': _capacity(root), 'state': 'unknown',
+              'local_port': int(port) if re.fullmatch('[0-9]{1,5}', port) and 0 < int(port) <= 65535 else None,
+              'folders': [key for key in ('projects','notebooks','datasets','models','runs','environments','packages','cache')
+                          if (root/key).is_dir() and not (root/key).is_symlink()]}
+    try:
+        status = subprocess.run(['systemctl','--user','show','labserver-jupyter.service',
+                                 '--property=ActiveState,UnitFileState'], timeout=2, capture_output=True, text=True)
+        if not status.returncode:
+            props = dict(line.split('=',1) for line in status.stdout.splitlines() if '=' in line)
+            result['state'] = props.get('ActiveState') or 'unknown'
+            result['startup'] = props.get('UnitFileState') or 'unknown'
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return result
+
+
+@router.get('/ops/workspace')
+def workspace_status(request: Request):
+    user = manager(request)
+    store = core(request)
+    compute = request.app.state.compute
+    result = {'project_volume': _capacity(store.homes),
+              'isolated': bool(store.fs_helper),
+              'ssh_notebooks': bool(compute.notebooks.available),
+              'slurm': bool(compute.slurm.available),
+              'hub': bool(compute.hub.available)}
+    if user['role'] == 'owner':
+        result['personal'] = _personal_workspace()
+        if result['personal'] and os.getenv('LABCOMPUTE_PERSONAL_FILES') == '1':
+            from .core import PERSONAL_AREAS
+            result['personal']['file_areas'] = [key for key in PERSONAL_AREAS if key in result['personal']['folders']]
+    return result
+
+
 @router.get('/ops/performance')
 def performance(request:Request):
     manager(request)

@@ -17,7 +17,7 @@ const ic=(n)=>'<i aria-hidden="true" class="icon">'+String.fromCodePoint(icons[n
 const icons={gallery:0xeb9f,home:0xe80f,folder:0xe8b7,chip:0xe950,box:0xe7b8,people:0xe716,settings:0xe713,plus:0xe710,arrow:0xe72a,chev:0xe76c,down:0xe70d,up:0xe70e,clock:0xe823,play:0xe768,stop:0xe71a,check:0xe73e,close:0xe711,search:0xe721,grid:0xe80a,list:0xe8fd,activity:0xe9d9,signout:0xe8ac,menu:0xe700,file:0xe8a5,terminal:0xe756,edit:0xe70f,trash:0xe74d,key:0xe8d7,lock:0xe72e,back:0xe72b,eye:0xe890,scope:0xe81e,history:0xe81c,book:0xe82d,save:0xe74e,open:0xe8da};
 let data=readState(),uid=sessionStorage.getItem(sessionKey)??'felix';
 let page='home',pid='',tab='files',listView=false,navOpen=false,modal=null,returnFocus=null,folderTrail=[];
-let editor=null,jupyterDeadline=Infinity;
+let editor=null;
 let packageFilter='',userFilter='',projectFilter='';
 const user=()=>data.users.find(u=>u.id===uid&&u.enabled);
 const mine=()=>data.projects.filter(p=>p.owner===uid).sort((a,b)=>b.opened-a.opened);
@@ -116,13 +116,10 @@ function dock(){let running=mine().filter(active),p=running[0];if(!p)return '';
  return '<div class="dock-area"><button class="dock" data-act="tasks"><span class="wave"><i></i><i></i><i></i><i></i><i></i></span><span class="dock-content"><b>运行中的任务</b><span>'+literal(p.name)+' <i>/</i> '+esc(p.task.name)+'</span></span><span class="dock-gpu">GPU 0'+p.gpu+'</span><span class="runtime" data-start="'+p.task.start+'"></span>'+ic('up')+'</button></div>';
 }
 function tick(){
- if(Date.now()>=jupyterDeadline){jupyterDeadline=Infinity;if(page!=='editor')render();return}
  document.querySelectorAll('.runtime').forEach(e=>{const n=Math.max(0,Math.floor((Date.now()-Number(e.dataset.start))/1000));e.textContent=[Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(x=>String(x).padStart(2,'0')).join(':')})}
 function loginPage(){return '<main id="main" class="loginbox"><div class="login-controls">'+appearanceControls()+'</div><div class="login-art">'+art('robot',true)+'</div><div class="login-card">'+logo()+'<h1>登录工作区</h1><p class="muted">本地 UI 演示</p><form data-form="login">'+field('账号','<input name="account" required autocomplete="username">')+field('密码','<input name="password" type="password" required autocomplete="current-password">')+'<p class="error" role="alert"></p><button class="btn primary wide">登录</button></form><div class="demo-users"><p>体验预置账号</p>'+demoButtons()+'</div></div></main>'}
 function demoButtons(){return ['felix','admin','owner'].map(id=>data.users.find(u=>u.id===id&&u.enabled)).filter(Boolean).map(u=>action('demo',roles[u.role]+' · '+u.id,'smallbtn','',u.id)).join('')}
 function render(){
- const now=Date.now();
- jupyterDeadline=data.projects.reduce((next,p)=>sessionActive(p,now)?Math.min(next,p.jupyter.expiresAt):next,Infinity);
  let u=user();document.body.classList.toggle('menu-open',navOpen);document.body.classList.toggle('logged-out',!u);
  if(page==='editor'&&u&&editor){
    const project=ownProject(pid),folder=project&&resolveFolder(project,folderTrail);

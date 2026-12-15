@@ -1,7 +1,7 @@
 """Offline, bounded publication of immutable Python environments.
 
 LABCOMPUTE_ENV_CACHE_BYTES caps retained runtime libraries (default 40 GiB).
-LABCOMPUTE_ENV_BUILD_BYTES caps one extracted tree and the worker tmpfs (4 GiB);
+LABCOMPUTE_ENV_BUILD_BYTES optionally caps one build (unset or 0 disables it).
 LABCOMPUTE_ENV_MAX_ENTRIES caps its entries (150000). Staging and published
 trees count toward the same budget. A cross-process SQLite writer lock permits
 one cache writer at a time. Existing environments remain available during builds.
@@ -25,6 +25,7 @@ import uuid
 import zipfile
 from contextlib import closing, contextmanager
 from email.parser import BytesHeaderParser
+from importlib.metadata import PackageNotFoundError, distribution as installed_distribution
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -32,9 +33,11 @@ from urllib.request import url2pathname
 from fastapi import HTTPException
 
 try:
+    from packaging.specifiers import SpecifierSet
     from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
     from packaging.version import Version
 except ImportError:
+    from pip._vendor.packaging.specifiers import SpecifierSet
     from pip._vendor.packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel_filename
     from pip._vendor.packaging.version import Version
 
@@ -48,8 +51,8 @@ MAX_METADATA = 2 * 1024**2
 MAX_LOG = 2 * 1024**2
 MAX_WHEELHOUSE = 8192
 BLOCK = 4096
-SPACE_ERROR = ('Environment output exceeds available cache capacity. Free unused runtime libraries or '
-               'increase LABCOMPUTE_ENV_CACHE_BYTES / LABCOMPUTE_ENV_BUILD_BYTES and available disk space.')
+SPACE_ERROR = ('Insufficient space for this environment. Check free disk space, LABCOMPUTE_ENV_CACHE_BYTES '
+               'and any configured LABCOMPUTE_ENV_BUILD_BYTES.')
 INVALID_OUTPUT = 'Invalid build output: only bounded, distinct regular files and directories are supported.'
 
 
@@ -57,14 +60,27 @@ def _invalid():
     return HTTPException(422, INVALID_OUTPUT)
 
 
-def _limit(name, default):
+def _limit(name, default, minimum=1):
     try:
         value = int(os.environ.get(name, default))
-        if 1 <= value <= 2**48:
+        if minimum <= value <= 2**48:
             return value
     except ValueError:
         pass
-    raise HTTPException(503, f'Configure {name} as a positive integer within the supported range.')
+    raise HTTPException(503, f'Configure {name} as an integer between {minimum} and {2**48}.')
+
+
+def _worker_scratch_bytes(storage_bytes):
+    # Podman backs /tmp with RAM and allows up to one extra GiB for pip itself.
+    try:
+        memory_kib = next(line.split()[1] for line in Path('/proc/meminfo').read_text().splitlines()
+                          if line.startswith('MemAvailable:'))
+        scratch = min(storage_bytes, int(memory_kib) * 1024 - GIB)
+    except (OSError, StopIteration, ValueError, IndexError):
+        raise HTTPException(503, 'Could not determine memory available for the isolated build worker.') from None
+    if scratch < BLOCK:
+        raise HTTPException(503, 'Insufficient memory for the isolated build worker.')
+    return scratch
 
 
 def _relative(value):
@@ -431,6 +447,9 @@ def _run(cmd, cwd, consume, container=None, timeout=TIMEOUT):
         if container and status in (78, 125, 126, 127):
             raise HTTPException(503, 'Check the pinned rootless Podman image, read-only mounts, writable /tmp limit and cgroup v2 memory/PID delegation.')
         if status:
+            if (b'No module named pip' in tail or b'no such option: --dry-run' in tail
+                    or b'no such option: --report' in tail or b'This version of pip does not support python' in tail):
+                raise HTTPException(503, 'A compatible pip resolver for the project interpreter is unavailable.')
             dep = re.search(rb'No matching distribution found for ([A-Za-z0-9_.-]{1,160})', tail)
             reason = ('Import a compatible wheel for '+dep[1].decode('ascii') if dep else
                       'Check platform tags, versions, wheelhouse build dependencies and worker capacity.')
@@ -481,12 +500,39 @@ def environment_key(image, chosen, candidates, runtime_key=None):
     return hashlib.sha256(json.dumps(key_data, sort_keys=True).encode()).hexdigest()
 
 
-def _dev_wheels(wheels, filenames, executable=None):
+def _dev_wheels(wheels, filenames, executable=None, expected_python=''):
     """Delegate compatibility and dependency resolution to pip, without installation."""
-    cmd = [executable or sys.executable, '-I', '-m', 'pip', '--isolated', 'install', '--quiet',
+    resolver = ['-m', 'pip']
+    if executable:
+        # Use the same runner as pip --python, but launch the target directly so
+        # it retains -I and the builder's deadline covers the actual resolver.
+        try:
+            portal_pip = installed_distribution('pip')
+        except PackageNotFoundError:
+            pass  # A registered interpreter can still supply its own pip.
+        else:
+            runner = Path(portal_pip.locate_file('pip/__pip-runner__.py'))
+            supported = SpecifierSet(portal_pip.metadata.get('Requires-Python') or '')
+            if runner.is_file() and (not expected_python or supported.contains(expected_python, prereleases=True)):
+                resolver = [str(runner)]
+    cmd = [executable or sys.executable, '-I', *resolver, '--isolated', 'install', '--quiet',
            '--dry-run', '--ignore-installed', '--no-index', '--only-binary=:all:',
-           '--no-cache-dir', '--disable-pip-version-check', '--report=-', '--find-links', str(wheels),
-           *[str(wheels / f) for f in filenames]]
+           '--no-cache-dir', '--disable-pip-version-check', '--report=-', '--find-links', str(wheels)]
+    stable, prerelease = set(), set()
+    for archive in wheels.glob('*.whl'):
+        name, version, _, _ = parse_wheel_filename(archive.name)
+        if version.is_prerelease:
+            prerelease.add(name)
+        else:
+            stable.add(name)
+    only_prerelease = sorted(prerelease - stable)
+    if only_prerelease:
+        # Older pip rejects pre-releases even when the offline wheelhouse has
+        # no final release. Opt in for those names only; constraints add no roots.
+        constraints = wheels / '.prerelease-constraints.txt'
+        constraints.write_text(''.join(f'{name}>=0.dev0\n' for name in only_prerelease), encoding='ascii')
+        cmd.extend(['--constraint', str(constraints)])
+    cmd.extend(str(wheels / f) for f in filenames)
     def report(stream):
         data = stream.read(4 * 1024**2 + 1)
         if len(data) > 4 * 1024**2:
@@ -507,9 +553,36 @@ def _dev_wheels(wheels, filenames, executable=None):
         raise HTTPException(422, 'Could not resolve compatible local wheels.') from None
 
 
+def _register_wheel_path(paths, name, kind):
+    """Track the original spelling and type, including implicit directories."""
+    key = os.path.normcase(name)
+    previous = paths.get(key)
+    if previous is not None:
+        if previous != (name, kind):
+            raise _invalid()
+        return True
+    parent = name.rpartition('/')[0]
+    if parent:
+        _register_wheel_path(paths, parent, b'd')
+    paths[key] = (name, kind)
+    return False
+
+
+def _same_wheel_file(path, source, size):
+    if path.stat().st_size != size:
+        return False
+    with path.open('rb') as previous:
+        while block := source.read(CHUNK):
+            if previous.read(len(block)) != block:
+                return False
+        return previous.read(1) == b''
+
+
 def _wheel_tree(wheels, writer):
     """Expand wheel purelib/platlib data without executing .pth or distribution code."""
+    paths = {}
     for file in wheels:
+        members = set()
         with _zip(file) as archive:
             for item in archive.infolist():
                 parts = _relative(item.orig_filename.rstrip('/'))
@@ -529,11 +602,22 @@ def _wheel_tree(wheels, writer):
                     else:
                         raise _invalid()
                     _relative('/'.join(parts))
-                if item.is_dir():
+                name = '/'.join(parts)
+                if name in members:
+                    raise _invalid()
+                members.add(name)
+                kind = b'd' if item.is_dir() else (b'x' if mode & 0o111 else b'f')
+                shared = _register_wheel_path(paths, name, kind)
+                if kind == b'd':
                     writer.add(parts, b'd', 0, None)
                 else:
                     with archive.open(item) as source:
-                        writer.add(parts, b'x' if mode & 0o111 else b'f', item.file_size, source)
+                        if shared:
+                            # Separate distributions may ship one identical namespace initializer.
+                            if not _same_wheel_file(writer.stage.joinpath(*parts), source, item.file_size):
+                                raise _invalid()
+                        else:
+                            writer.add(parts, kind, item.file_size, source)
 
 def write_manifest(writer, chosen):
     records = {}
@@ -600,24 +684,26 @@ def build_environment(root, envroot, chosen, accessible, *, live, build_image=No
                     raise HTTPException(503, 'Reprovision the private runtime library with its project setgid directory.')
                 expected_gid = info.st_gid
             cap = _limit('LABCOMPUTE_ENV_CACHE_BYTES', 40 * GIB)
-            build_cap = _limit('LABCOMPUTE_ENV_BUILD_BYTES', 4 * GIB)
+            build_cap = _limit('LABCOMPUTE_ENV_BUILD_BYTES', 0, minimum=0)
             max_entries = _limit('LABCOMPUTE_ENV_MAX_ENTRIES', 150000)
-            available = min(cap - _usage(envroot.parent), shutil.disk_usage(envroot).free - 64 * 1024**2, build_cap) - BLOCK
-            if available < BLOCK:
+            storage = min(cap - _usage(envroot.parent), shutil.disk_usage(envroot).free - 64 * 1024**2)
+            budget = min(storage, build_cap) if build_cap else storage
+            if budget < 2 * BLOCK:
                 raise HTTPException(507, SPACE_ERROR)
             stage = Path(tempfile.mkdtemp(prefix='.build-', dir=envroot))
             try:
-                writer = _TreeWriter(stage, available, max_entries)
+                writer = _TreeWriter(stage, budget - BLOCK, max_entries)
                 with tempfile.TemporaryDirectory(prefix='wheelhouse-', dir=root) as work:
                     wheels = Path(work)
                     for filename, record in candidates.items():
                         os.link(root / 'files' / record['id'], wheels / filename)
                     if image:
                         container = 'labcompute-build-' + uuid.uuid4().hex
-                        cmd = _container_command(image, wheels, filenames, build_cap, container, expected_python)
+                        scratch = build_cap or _worker_scratch_bytes(storage)
+                        cmd = _container_command(image, wheels, filenames, scratch, container, expected_python)
                         _run(cmd, wheels, lambda pipe: _extract(pipe, writer), container)
                     else:
-                        _wheel_tree(_dev_wheels(wheels, filenames, local_python), writer)
+                        _wheel_tree(_dev_wheels(wheels, filenames, local_python, expected_python), writer)
                 write_manifest(writer, chosen)
                 inputs = sorted({record['digest'] for record in candidates.values()})
                 with (stage/'.labcompute-cache-inputs.json').open('x') as receipt:

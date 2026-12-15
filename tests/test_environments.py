@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import unittest
 import uuid
+import venv
 import zipfile
 from pathlib import Path
 from unittest.mock import patch
@@ -108,6 +109,36 @@ class TestEnvironments(unittest.TestCase):
                                              [record['filename']], 65536, 'test-worker', wrong)
         self.assertIn('LAB_ENV_EXPECT_PYTHON='+wrong, command)
 
+    def test_cached_prerelease_dependency_only_when_no_final_exists(self):
+        root = wheel(self.root, 'lc_root', '1', requirement='lc-dep>=1.13.3')
+        rc = wheel(self.root, 'lc_dep', '1.15.0rc3')
+        unrelated = wheel(self.root, 'lc_unused', '1.0rc1')
+        prefix = self.build([root], [root, rc, unrelated])
+        self.assertTrue((prefix / 'lc_dep-1.15.0rc3.dist-info').is_dir())
+        self.assertFalse((prefix / 'lc_unused').exists())
+        stable = wheel(self.root, 'lc_dep', '1.14.0')
+        prefix = self.build([root], [root, rc, stable])
+        self.assertTrue((prefix / 'lc_dep-1.14.0.dist-info').is_dir())
+        self.assertFalse((prefix / 'lc_dep-1.15.0rc3.dist-info').exists())
+        incompatible = wheel(self.root, 'lc_new_root', '1', requirement='lc-dep>=2')
+        with self.assertRaises(HTTPException):
+            self.build([incompatible], [incompatible, rc])
+
+    def test_shared_wheel_resolves_for_interpreter_without_pip(self):
+        project_venv = self.base / 'interpreter'
+        venv.EnvBuilder(with_pip=False).create(project_venv)
+        python = project_venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+        record = wheel(self.root, 'lc_no_pip', '1.0', requirement='lc-dep==1.0')
+        dep = wheel(self.root, 'lc_dep', '1.0')
+        key = env.build_environment(self.root, self.library, [record], [record, dep], live=False,
+                                    local_python=str(python), expected_python=sys.version.split()[0])
+        runtime = self.library / key
+        self.assertEqual(sorted(p.name for p in runtime.glob('*.dist-info')),
+                         ['lc_dep-1.0.dist-info', 'lc_no_pip-1.0.dist-info'])
+        subprocess.run([str(python), '-I', '-c',
+                        'from importlib.util import find_spec; assert find_spec("pip") is None; '
+                        'assert find_spec("lc_no_pip") is None'], check=True)
+
     def test_private_inheritance_and_file_sealing(self):
         self.library.mkdir(parents=True)
         if os.name == 'posix':
@@ -177,6 +208,39 @@ class TestEnvironments(unittest.TestCase):
             self.assertEqual(reply.returncode, 0)
         with env.cache_writer(self.root):
             pass
+
+    def test_unlimited_single_build_and_explicit_quota(self):
+        record = wheel(self.root, 'budget_probe', '1')
+        unpack = env._wheel_tree
+        def account_large_output(files, writer):
+            writer.reserve(11 * env.GIB)
+            unpack(files, writer)
+
+        key = 'LABCOMPUTE_ENV_BUILD_BYTES'
+        for value in (None, '0', str(10 * env.GIB), '-1'):
+            with self.subTest(value=value), patch.dict(os.environ), \
+                    patch.object(env.shutil, 'disk_usage', return_value=env.shutil.disk_usage(self.base)._replace(free=32*env.GIB)), \
+                    patch.object(env, '_wheel_tree', side_effect=account_large_output):
+                if value is None:
+                    del os.environ[key]
+                else:
+                    os.environ[key] = value
+                if value in (None, '0'):
+                    built = env.build_environment(self.root, self.library, [record], [record], live=False, runtime_key=str(value))
+                    self.assertTrue((self.library / built / env.MANIFEST).is_file())
+                else:
+                    with self.assertRaises(HTTPException) as blocked:
+                        self.build([record], [record])
+                    self.assertEqual(blocked.exception.status_code, 503 if value == '-1' else 507)
+
+    def test_automatic_worker_scratch_follows_available_resources(self):
+        with patch.object(Path, 'read_text', return_value='MemAvailable:    25165824 kB\n'):
+            self.assertEqual(env._worker_scratch_bytes(32*env.GIB), 23*env.GIB)
+            self.assertEqual(env._worker_scratch_bytes(12*env.GIB), 12*env.GIB)
+        with patch.object(Path, 'read_text', return_value='MemAvailable:    1024 kB\n'):
+            with self.assertRaises(HTTPException) as exhausted:
+                env._worker_scratch_bytes(32*env.GIB)
+            self.assertEqual(exhausted.exception.status_code, 503)
 
     def test_no_source_build_or_package_code_on_dev_host(self):
         source = {'name': 'demo', 'version': '1', 'scope': 'project', 'digest': '0'*64,

@@ -22,6 +22,23 @@ namespace LabCompute.Desktop {
             if(Reverse&&Forward&&(ProxyPort==BrowserPort||ProjectPort==ServicePort))
                 throw new InvalidDataException("双向模式中，同一端的两个端口必须不同。");
         }
+        public bool ConflictsWith(int workspacePort){
+            return (Forward&&BrowserPort==workspacePort)||(Reverse&&ProxyPort==workspacePort);
+        }
+        // Only the six editable fields cross the WebView boundary. The profile path stays native.
+        public static NetworkOptions FromEditor(object fields){
+            var map=fields as System.Collections.Generic.IDictionary<string,object>;
+            if(map==null||map.Count!=6)throw new InvalidDataException();
+            Func<string,object> get=key=>{object item;return map.TryGetValue(key,out item)?item:null;};
+            Func<string,int> port=key=>{var value=get(key);return value is int?(int)value:0;};
+            var next=new NetworkOptions{
+                Mode=get("Mode") as string,Protocol=get("Protocol") as string,
+                ProxyPort=port("ProxyPort"),ProjectPort=port("ProjectPort"),
+                BrowserPort=port("BrowserPort"),ServicePort=port("ServicePort")
+            };
+            next.Validate();
+            return next;
+        }
         public static void Save(string path,object settings){
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             string temp=path+"."+Guid.NewGuid().ToString("N")+".tmp";

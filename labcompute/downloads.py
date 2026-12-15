@@ -25,13 +25,22 @@ def public_addresses(host):
 
 
 class VerifiedHTTPS(http.client.HTTPSConnection):
-    def __init__(self, hostname, address, timeout):
+    def __init__(self, hostname, address, timeout, *, proxy=None):
         super().__init__(hostname, timeout=timeout, context=ssl.create_default_context())
         self.address = address
+        self.proxy = proxy
 
     def connect(self):
-        raw = socket.create_connection((self.address, 443), timeout=self.timeout)
+        endpoint = self.proxy or (self.address, 443)
+        raw = socket.create_connection(endpoint, timeout=self.timeout)
         try:
+            if self.proxy:
+                authority = f'[{self.address}]:443' if ':' in self.address else f'{self.address}:443'
+                raw.sendall(f'CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n\r\n'.encode('ascii'))
+                with http.client.HTTPResponse(raw, method='CONNECT') as response:
+                    response.begin()
+                    if response.status != 200:
+                        raise OSError(f'Download proxy returned HTTP {response.status}')
             self.sock = self._context.wrap_socket(raw, server_hostname=self.host)
         except BaseException:
             raw.close()
@@ -53,10 +62,27 @@ def _network_io():
         raise _InterruptedDownload(reason) from error
 
 
-def _connect(host, timeout):
-    addresses = public_addresses(host)
+def connect_package_host(host, timeout):
+    """Open a TLS connection for a package request, through the configured proxy if present."""
+    setting = os.environ.get('LABCOMPUTE_DOWNLOAD_PROXY', '')
+    proxy = None
+    if setting:
+        try:
+            url = urlsplit(setting)
+            if (url.scheme != 'http' or not url.hostname or url.username is not None or url.password is not None
+                    or url.path not in ('', '/') or url.query or url.fragment or not url.port):
+                raise ValueError
+            proxy = (url.hostname, url.port)
+        except ValueError:
+            raise HTTPException(503, 'Invalid LABCOMPUTE_DOWNLOAD_PROXY; expected http://host:port.') from None
+    # The proxy can apply domain rules to these fixed registry endpoints. Pin addresses
+    # for user-provided destinations so a redirect or another DNS lookup cannot change the target.
+    if proxy and host in ('pypi.org', 'files.pythonhosted.org'):
+        addresses = [host]
+    else:
+        addresses = public_addresses(host)
     for index, address in enumerate(addresses):
-        conn = VerifiedHTTPS(host, address, timeout())
+        conn = VerifiedHTTPS(host, address, timeout(), proxy=proxy)
         try:
             conn.connect()
             return conn
@@ -95,7 +121,7 @@ def fetch_archive(url: str, output: Path, limit: int, *, accept='*/*', progress=
         expected_size = None
         try:
             with _network_io():
-                conn = _connect(host, timeout)
+                conn = connect_package_host(host, timeout)
             try:
                 target = (parts.path or '/') + ('?' + parts.query if parts.query else '')
                 with _network_io():

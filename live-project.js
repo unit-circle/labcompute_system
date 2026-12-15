@@ -1,4 +1,5 @@
 import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,link,hashLink,field,input,select,val,humanBytes,localTime,modal,toast,empty} from './live-base.js';
+import {coverPicker,projectPhoto,selectedCover,updateCoverPicker} from './live-project-covers.js';
 
 export const kindName=k=>({robot:t('机器人仿真','Robotics'),turbine:t('机械装配','Mechanical assembly'),chips:t('视觉识别','Computer vision'),general:t('通用计算','General compute')})[k]??k;
 export const childPath=(dir,name)=>dir?dir+'/'+name:name;
@@ -87,13 +88,10 @@ function projectDevicePicker(ctx,snapshot,project){
   }
   return {control,hint,changes};
 }
-export function cover(p,feature=false){
-  const art=['robot','turbine','chips'].includes(p.kind)?p.kind:'robot';
-  return p.cover?.image_id?'<img class="cover-img" alt="" loading="lazy" src="'+esc(endpoint('/gallery/'+encodeURIComponent(p.cover.image_id)+'/content'))+'">':'<canvas aria-hidden="true" data-art="'+art+'"'+(feature?' data-feature':'')+'></canvas>';
-}
+export {projectPhoto as cover};
 const projectLink=id=>hashLink('project',{id});
 export function projectCards(list){
-  return '<div class="cards" id="projects-list">'+list.map(p=>'<a class="project-card" href="'+esc(projectLink(p.id))+'" data-search="'+esc((p.name+' '+kindName(p.kind)).toLowerCase())+'"><div class="cover">'+cover(p)+'<span class="cover-tag">'+esc(kindName(p.kind))+'</span></div><div class="cardbody"><div class="cardtitle"><h3>'+esc(p.name)+'</h3><span aria-hidden="true">→</span></div><div class="cardmeta">'+esc(Object.entries(p.env??{}).map(([k,v])=>k+' '+v).slice(0,2).join(' · ')||t('项目环境','Project environment'))+'</div><div class="cardfoot"><span>'+esc(t('首选设备','Preferred device')+' · '+preferenceLabel(p))+'</span><span>'+esc(p.owner)+'</span></div></div></a>').join('')+'</div><p data-none="projects" hidden>'+t('没有匹配的项目','No matching projects')+'</p>';
+  return '<div class="cards" id="projects-list">'+list.map(p=>'<a class="project-card" href="'+esc(projectLink(p.id))+'" data-search="'+esc((p.name+' '+kindName(p.kind)).toLowerCase())+'"><div class="cover">'+projectPhoto(p)+'<span class="cover-tag">'+esc(kindName(p.kind))+'</span></div><div class="cardbody"><div class="cardtitle"><h3>'+esc(p.name)+'</h3><span aria-hidden="true">→</span></div><div class="cardmeta">'+esc(Object.entries(p.env??{}).map(([k,v])=>k+' '+v).slice(0,2).join(' · ')||t('项目环境','Project environment'))+'</div><div class="cardfoot"><span>'+esc(t('首选设备','Preferred device')+' · '+preferenceLabel(p))+'</span><span>'+esc(p.owner)+'</span></div></div></a>').join('')+'</div><p data-none="projects" hidden>'+t('没有匹配的项目','No matching projects')+'</p>';
 }
 export function projectsView(ctx){
   return title(t('我的项目','My projects'),'',btn('project-new',t('创建项目','Create project'),'',true))+
@@ -128,14 +126,11 @@ export async function projectAction(k,ctx){
       field(t('Python 解释器','Python interpreter'),select('runtime_id',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),catalog.default))+'</div>'+
       picker.control+picker.hint+cudaPicker(result[4].value?.toolkits)+
       field(t('公共环境版本','Shared package version'),select('package_id',[['',t('稍后选择','Choose later')],...pkgs.filter(x=>x.scope==='shared').map(x=>[x.id,x.name+' '+x.version])],''))+
-      field(t('项目封面','Project cover'),select('cover',[['',t('项目默认封面','Default project cover')],...images.filter(x=>x.scope==='shared').map(x=>[x.id,x.label]),['__upload',t('上传自己的图片','Upload a custom image')]],''))+
-      '<div data-custom hidden>'+field(t('图片文件','Image file'),'<input name="custom" type="file" accept="image/jpeg,image/png,image/webp" disabled required>')+'</div>'+
+      coverPicker({kind:'general'},images.filter(x=>x.scope==='shared'))+
       result.filter((r,i)=>r.status==='rejected'&&i!==2).map(r=>'<p class="live-hint">'+esc(r.reason.message)+'</p>').join('');
-    modal({name:t('创建项目','Create project'),fields,submit:t('创建项目','Create project'),onChange:f=>{
-      const custom=val(f,'cover')==='__upload';f.querySelector('[data-custom]').hidden=!custom;f.elements.custom.disabled=!custom;
-    },onSave:async f=>{
-      const requested=val(f,'cover'),coverId=requested==='__upload'?'':requested,pkg=val(f,'package_id');
-      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),cuda_toolkit:val(f,'cuda_toolkit'),...picker.changes(val(f,'preferred_device')),cover:coverId?{image_id:coverId}:null}});
+    modal({name:t('创建项目','Create project'),fields,submit:t('创建项目','Create project'),onChange:updateCoverPicker,onSave:async f=>{
+      const requested=val(f,'cover'),pkg=val(f,'package_id');
+      const p=await api('/projects',{method:'POST',body:{name:val(f,'name').trim(),kind:val(f,'kind'),...(val(f,'runtime_id')==='default'?{}:{runtime_id:val(f,'runtime_id')}),cuda_toolkit:val(f,'cuda_toolkit'),...picker.changes(val(f,'preferred_device')),cover:selectedCover(requested)}});
       const errors=[];
       if(requested==='__upload')try{
         const file=f.elements.custom.files[0],item=await api('/gallery/upload',{method:'POST',query:{scope:'project',project_id:p.id,filename:file.name,label:file.name},raw:file});
@@ -153,8 +148,23 @@ export async function projectAction(k,ctx){
     const picker=projectDevicePicker(ctx,snapshot,project);
     modal({name:t('项目设置','Project settings'),fields:field(t('项目名称','Project name'),input('name',project.name,'text','required maxlength="64"'))+
       field(t('项目类型','Project type'),select('kind',['robot','turbine','chips','general'].map(k=>[k,kindName(k)]),project.kind))+
-      picker.control+picker.hint+cudaPicker(software?.toolkits,project.cuda_toolkit),onSave:async f=>{
+      picker.control+picker.hint+cudaPicker(software?.toolkits,project.cuda_toolkit)+
+      '<div class="project-delete-row">'+btn('project-delete',t('删除项目','Delete project'))+'</div>',onSave:async f=>{
         await api(projectPath(project.id),{method:'PATCH',body:{name:val(f,'name').trim(),kind:val(f,'kind'),cuda_toolkit:val(f,'cuda_toolkit'),...picker.changes(val(f,'preferred_device'))}});await refresh()}});return;
+  }
+  if(k==='project-delete'){
+    const fields='<p>'+t('将永久删除项目','Permanently delete project')+' <strong>'+esc(project.name)+'</strong> '+
+      t('及其文件、训练记录、项目环境和项目专属的软件包与图片。','and its files, job history, project environment, private packages and images.')+'</p>'+
+      field(t('输入完整项目名称以确认','Enter the full project name to confirm'),input('confirm','','text','required autocomplete="off"'));
+    modal({name:t('删除项目','Delete project'),fields,submit:t('永久删除项目','Permanently delete project'),init:(_d,f)=>{
+      const button=f.querySelector('[type=submit]');
+      button.classList.add('project-delete-confirm');
+      button.disabled=true;
+      f.elements.confirm.addEventListener('input',()=>{button.disabled=val(f,'confirm')!==project.name});
+    },onSave:async f=>{
+      await api(projectPath(project.id),{method:'DELETE',body:{confirm:val(f,'confirm')}});
+      navigate('projects');toast(t('项目已删除','Project deleted'));
+    }});return;
   }
   const dir=route.p.get('dir')??'';
   if(k==='file-new'){navigate('editor',{id:project.id,dir,new:'1'});return}

@@ -96,7 +96,7 @@ GET /api/compute/history 按设备 UUID 返回最近 5 至 1440 分钟的测量�
 
 为门户、Hub 以及用户 notebook 分配 HTTPS 地址。Hub 使用独立站点和通配用户子域，配齐 DNS 与 TLS。这样 notebook 自定义 HTML 和 Python 扩展不会得到门户页面的浏览器同源权限。门户会话 cookie 使用 host-only、HttpOnly、Secure、SameSite=Lax。Hub 服务令牌、票据交换密钥通过服务凭据文件下发，至少 32 字节高熵，组和其他用户不能写入；勿提交其内容。Hub API 和门户的内部接口尽量只由可信主机访问。
 
-Hub 中安装 JupyterHub 5.x、batchspawner 1.3.x 及 jupyterhub-idle-culler 1.x，单用户镜像的 JupyterHub 和 batchspawner 应匹配 Hub 版本，并装入 JupyterLab、Python kernel。安装 root 所有的 labcompute_hub.py 到 Hub 环境的 Python 路径，把 jupyterhub_config.py 的站点设置与现有 Hub 配置合并。保留现场反向代理、TLS 配置、Hub 数据库和 cookie secret。
+Hub 中安装 JupyterHub 5.x 和 batchspawner 1.3.x，单用户镜像的 JupyterHub 和 batchspawner 应匹配 Hub 版本，并装入 JupyterLab、Python kernel。安装 root 所有的 labcompute_hub.py 到 Hub 环境的 Python 路径，把 jupyterhub_config.py 的站点设置与现有 Hub 配置合并。保留现场反向代理、TLS 配置、Hub 数据库和 cookie secret。
 
 将 labcompute_ports.py 与 labcompute_hub.py 一同放到 Hub 的受信任 Python 路径。单机 Hub、反向代理、计算任务共享主机网络。Hub 端口回调仅接受当前启动凭据上报的一个端口。Slurm 开始运行和 Notebook 开始监听之间可能有一段间隔。这段时间门户显示启动中，Hub 会重复读取 `/proc/net/tcp` 和 `/proc/net/tcp6`，核实监听套接字属于目标项目 UID 后才注册路由。门户给启动和停止请求各留出 20 秒接收 Hub 回执。返回 HTTP 202 后，成员可在项目页继续查看状态，直至连接命令出现或资源释放。生产服务需保留其网络命名空间和这些只读视图。升级 batchspawner 时须核对此回调的注册与接口。
 
@@ -109,7 +109,7 @@ Hub 中安装 JupyterHub 5.x、batchspawner 1.3.x 及 jupyterhub-idle-culler 1.x
 | LABCOMPUTE_HUB_TOKEN_FILE | 门户与 Hub，Hub 对应门户服务角色的 API 令牌 |
 | LABCOMPUTE_HUB_BRIDGE_KEY_FILE | 门户与 Hub，票据交换及读取已批准的启动请求 |
 
-成员打开 JupyterLab 时，经门户登录（首次使用临时密码必须先修改），Hub 用一次性、60 秒有效的票据兑换身份。门户凭据不会提供给 notebook。外部 HTTPS 访问日志应脱敏或关闭 callback、ticket、exchange 路径上的查询字符串记录。Hub 仅按服务端已验证的项目、用户、启动请求及配额创建命名服务器。Spawner 向同一 Slurm broker 提交，按项目身份运行；每个工作负载的 single-user token 仅在 Slurm 作业环境中传递。可使用返回的账号/项目专属 PowerShell 命令打开真实会话。idle-culler 默认在 60 分钟空闲后回收；作业另有墙钟时限。停用账号后门户撤销会话并要求 Hub 与 Slurm 确认释放，失败时账号保持停用并可重试回收。
+成员打开 JupyterLab 时，经门户登录（首次使用临时密码必须先修改），Hub 用一次性、60 秒有效的票据兑换身份。门户凭据不会提供给 notebook。外部 HTTPS 访问日志应脱敏或关闭 callback、ticket、exchange 路径上的查询字符串记录。Hub 仅按服务端已验证的项目、用户、启动请求及配额创建命名服务器。Spawner 向同一 Slurm broker 提交，按项目身份运行；每个工作负载的 single-user token 仅在 Slurm 作业环境中传递。可使用返回的账号/项目专属 PowerShell 命令打开真实会话。JupyterLab 请求 Slurm 以 `--time=0` 运行，空闲或关闭客户端后会话继续占用已分配的资源。站点的分区和 QOS 策略仍然适用。升级使用旧模板的 Hub 时，移除 `labcompute-idle-culler` 服务及其专用角色。普通批处理作业按申请时限运行。停用账号后门户撤销会话并要求 Hub 与 Slurm 确认释放，失败时账号保持停用并可重试回收。
 
 ## 4. Open OnDemand
 
@@ -126,7 +126,7 @@ Open OnDemand 的每用户 nginx/Passenger 进程使用登录映射后的 POSIX 
 - 在同一成员的两个不同项目并行提交 CPU 密集与占用内存的 .py 作业，核对两条作业记录、不同的 cgroup、实际 CPU/内存以及取消/重开后的最终状态。对比 sacct 给出的作业归属和退出码。CPU 次数需间隔至少一个抓取周期。
 - 对每张 A100 依次提交显式 GPU UUID 作业，核对 scontrol 的获配设备、Prolog 回执、容器可见设备 UUID、CUDA PID 与独立采样显存。在仍占卡的 Jupyter 空闲会话中确认分配与实测活动可以不同。GPU 数量不足时应进入 Slurm 的 PENDING，并有真实排队原因。
 - 分别以实际门户服务 UID 和 Hub 服务 UID 验证 /proc 可见性。门户应能读取已知测试 CUDA PID 的 /proc/<pid>/cgroup 并对应到真实 Slurm job，Hub 应能从 /proc/net/tcp 或 /proc/net/tcp6 核对已启动 notebook 的监听 UID。若 hidepid、systemd ProtectProc 或命名空间限制影响可见性，先处理这两项只读归属检查，再对照另一账号确认仍无法读取项目、作业日志或凭据。
-- 停止或隔离 exporter 验证陈旧读数成为未知；完成一次真实 Jupyter 登录、执行 notebook cell、续用/断开、空闲回收，并从 OOD 提交和取消同一项目的作业。重启门户后已提交作业应恢复可见，停用或销户应先回收所有工作负载。
+- 停止或隔离 exporter 验证陈旧读数成为未知；完成一次真实 Jupyter 登录、执行 notebook cell、断开后重新连接、手动停止，并从 OOD 提交和取消同一项目的作业。重启门户后已提交作业应恢复可见，停用或销户应先回收所有工作负载。
 - Windows 单元测试含 Slurm/Hub 协议替身、真实的回环 HTTP Prometheus 请求、cgroup 样例及隔离权限验证。Linux 的额外测试读取运行中的 cgroup v2 计数器。通过这些测试不代表已经现场验证 A100、Slurm、Hub 或 OOD。
 
 官方参考：[Slurm GRES](https://slurm.schedmd.com/gres.html)、[Slurm Prolog/Epilog](https://slurm.schedmd.com/prolog_epilog.html)、[Linux cgroup v2](https://docs.kernel.org/admin-guide/cgroup-v2.html)、[NVIDIA DCGM Exporter](https://docs.nvidia.com/datacenter/dcgm/latest/installation/install-dcgm-exporter.html)、[JupyterHub API](https://jupyterhub.readthedocs.io/en/stable/howto/rest.html)、[batchspawner](https://github.com/jupyterhub/batchspawner)、[Open OnDemand 安全和应用权限](https://osc.github.io/ood-documentation/latest/security.html)。
@@ -135,6 +135,6 @@ Open OnDemand 的每用户 nginx/Passenger 进程使用登录映射后的 POSIX 
 
 无 Slurm 的 Linux 测试节点可选择 SSH Notebook 运行方式。工作台通过 SSH 本地转发连接项目的私有 Unix 套接字。服务器需要 systemd 用户服务、cgroup v2 的 memory 和 pids 控制器、可用的非特权用户命名空间、libseccomp 和 bubblewrap。可在具有 python3-venv 的 Ubuntu 节点以服务用户执行 prepare-ssh-notebooks.sh，参数为专用运行环境的绝对路径。给服务配置 LABCOMPUTE_NOTEBOOK_UNIT 为门户自己的 systemd 用户单元名，LABCOMPUTE_NOTEBOOK_RUNTIME 为运维账号管理的绝对目录。该目录的 tools/usr/bin/bwrap 指向经验证的发行版程序，python/ 是包含 JupyterLab 4、ipykernel、jupyter-client 的专用 Python 虚拟环境。相同 Python 次版本的项目可使用该内核依赖；其他版本须在选定解释器或其项目依赖中提供兼容的 ipykernel。LABCOMPUTE_SHARED_PYTHONS 可用冒号分隔，列出额外的受管解释器绝对路径。
 
-每个会话有独立的进程、挂载和网络命名空间。项目目录可写，共享解释器和依赖只读，临时目录随会话释放。GPU 模式映射选定的 NVIDIA 设备；节点上由其他工具启动的作业仍由其原调度器管理。时限最长一小时。门户服务停止时，systemd 连带回收会话。单节点模式面向已有私有 SSH 连接的工作台。套接字默认仅门户运行账号可访问，分发安装包不授予 SSH 登录权限。为不同 SSH 用户提供通道时，可在系统 tmpfiles.d 中定义 `d /run/labcompute-ide 2710 PORTAL_USER TUNNEL_GROUP -`，将占位符替换为服务账号和专用 SSH 转发组，再给门户设置 `LABCOMPUTE_NOTEBOOK_GROUP_SOCKET=1`。组成员只能按工作台给出的会话名连接，目录不可列举；Jupyter 另外验证项目令牌。SSH 用户使用各自的密钥和转发权限，门户运行账号的交互式凭据仅供运维使用。
+每个会话有独立的进程、挂载和网络命名空间。项目目录可写，共享解释器和依赖只读，临时目录随会话释放。GPU 模式映射选定的 NVIDIA 设备；节点上由其他工具启动的作业仍由其原调度器管理。SSH 会话的 CPU 数按逻辑 CPU 计。门户在当前可用 CPU 集合中选取最多 56 个物理核心上的 112 个逻辑 CPU，并让会话与子进程继承此绑定。主机只开放部分线程时，界面按实际可用数量显示。拓扑不可读时，物理核心数标为未知，逻辑 CPU 最多选取 56 个。Slurm 模式以站点的 CPU 申请上限与 112 的较小值为准，物理拓扑由调度节点决定。SSH 会话持续运行，关闭客户端后仍可重新连接同一会话。成员可手动停止并释放资源。门户服务停止时，systemd 连带回收会话。单节点模式面向已有私有 SSH 连接的工作台。套接字默认仅门户运行账号可访问，分发安装包不授予 SSH 登录权限。为不同 SSH 用户提供通道时，可在系统 tmpfiles.d 中定义 `d /run/labcompute-ide 2710 PORTAL_USER TUNNEL_GROUP -`，将占位符替换为服务账号和专用 SSH 转发组，再给门户设置 `LABCOMPUTE_NOTEBOOK_GROUP_SOCKET=1`。组成员只能按工作台给出的会话名连接，目录不可列举；Jupyter 另外验证项目令牌。SSH 用户使用各自的密钥和转发权限，门户运行账号的交互式凭据仅供运维使用。
 
 采用 JupyterHub 的站点需要把本版 labcompute_hub.py 同步至 Hub 服务。项目用户领取的 IDE 凭据限定单个命名服务，最长有效一小时，停止和下次启动时都会清理。

@@ -18,6 +18,7 @@ from pathlib import PurePosixPath
 from fastapi import HTTPException
 
 from .memory_policy import automatic_memory
+from .notebook_cpu import MAX_LOGICAL_CPUS
 from .compute_backends import ComputeUnavailable, Dcgm, Hub, IDENTITY, ServiceReply, Slurm, SubmissionRejected, TERMINAL, instant
 from .compute_metrics import NodeMetrics, empty_usage
 from .runtimes import RuntimeConfigError, UnknownRuntime, resolve_runtime
@@ -177,6 +178,10 @@ class Compute:
 
     def create(self, actor, project_id, kind, values, key=None):
         owner=actor["id"]
+        limits=settings_spec()
+        if kind=="jupyter":
+            limits.pop("time_minutes")
+            limits["cpus"]=min(MAX_LOGICAL_CPUS, limits["cpus"])
         with self.guard():
             project=self.core.project(owner,project_id)
             uid=project.get("runtime_user")
@@ -191,7 +196,7 @@ class Compute:
                     values=values|self.device_request(values,project,row)
                     if kind == 'jupyter' and values.get('memory_mode') == 'auto':
                         values['memory_mb'] = row['memory_mb']
-                    if any(row[k]!=values[k] for k in settings_spec()) or row.get("requested_gpu_uuid")!=values.get("gpu_uuid") or row["script"]!=values.get("script") or json.loads(row["args"])!=values.get("args",[]):
+                    if any(row[k]!=values[k] for k in limits) or row.get("requested_gpu_uuid")!=values.get("gpu_uuid") or row["script"]!=values.get("script") or json.loads(row["args"])!=values.get("args",[]):
                         deny(409,"Idempotency key already used for another launch")
                     return row
             if kind=="jupyter":
@@ -207,8 +212,8 @@ class Compute:
             values=values|self.device_request(values,project)
             if kind == 'jupyter' and values.get('memory_mode') == 'auto':
                 reserved = sum(row['memory_mb'] for row in self.rows(ACTIVE_WHERE, ACTIVE_PARAMS))
-                values['memory_mb'] = automatic_memory(values['cpus'], values['gpus'], reserved, settings_spec()['memory_mb'])
-            for name,limit in settings_spec().items():
+                values['memory_mb'] = automatic_memory(values['cpus'], values['gpus'], reserved, limits['memory_mb'])
+            for name,limit in limits.items():
                 if not (0 if name=="gpus" else 1) <= values[name] <= limit:
                     deny(422,"Requested "+name+" exceeds configured limits")
             target=values.get("gpu_uuid")
@@ -217,9 +222,9 @@ class Compute:
                     deny(422,"Requested GPU has no unique Slurm device binding")
                 if not any(choice["uuid"]==target for choice in self.dashboard(actor)["gpu_choices"]):
                     deny(409,"Selected GPU is unavailable. Choose another device or retry after the next hardware sample")
-            limits=int(os.environ.get("LABCOMPUTE_MAX_ACTIVE_PER_USER",16))
+            active_limit=int(os.environ.get("LABCOMPUTE_MAX_ACTIVE_PER_USER",16))
             active=sum(r["state"] not in TERMINAL for r in self.rows("WHERE owner=?",(owner,)))
-            if active>=limits:
+            if active>=active_limit:
                 deny(429,"Active workload limit reached")
             from .gpu_software import checked_toolkit
             checked_toolkit(project.get("cuda_toolkit"))
@@ -245,7 +250,8 @@ class Compute:
             record={"id":id,"kind":kind,"owner":owner,"project_id":project_id,"project_name":project["name"],
                     "runtime_user":uid,"state":"SUBMITTING","directory":str(directory),"env":json.dumps(options),
                     "args":json.dumps(values.get("args",[])),"script":script, "request_key":key, "requested_gpu_uuid":values.get("gpu_uuid"),
-                    "created_at":now,"updated_at":now,"cuda_toolkit":project.get("cuda_toolkit",""),**binding,**{k:values[k] for k in settings_spec()}}
+                    "created_at":now,"updated_at":now,"cuda_toolkit":project.get("cuda_toolkit",""),**binding,
+                    "time_minutes":0,**{k:values[k] for k in limits}}
             with self.db() as con:
                 columns=','.join(record)
                 con.execute("INSERT INTO workloads("+columns+") VALUES("+','.join('?' for _ in record)+")",tuple(record.values()))
@@ -314,7 +320,7 @@ class Compute:
         errors=self.sync_slurm(rows)
         return {"jobs":[self.public(r) for r in self.rows(where,(project_id,))],"errors":errors}
 
-    def jupyter_status(self,row):
+    def jupyter_status(self,row, *, reconcile=True):
         if row["state"] in TERMINAL:
             return {"state":row["state"],"reason":row.get("reason")}
         try:
@@ -322,6 +328,8 @@ class Compute:
             if status=="STOPPED":
                 request={k:row[k] for k in ("id","scheduler_id","created_at")}
                 job=self.slurm.call(row["runtime_user"],"query",{"jobs":[request]}).get(row["id"])
+                if not reconcile and (not job or job["state"] not in TERMINAL):
+                    return {"state":job["state"] if job else "UNKNOWN", "reason":"Scheduler shutdown is unconfirmed"}
                 if job and job["state"] not in TERMINAL:
                     self.slurm.call(row["runtime_user"],"cancel",request)
                     status="STOPPING"
@@ -344,6 +352,8 @@ class Compute:
         rows=self.rows("WHERE project_id=? AND kind='jupyter'",(project_id,))
         result={"state":"STOPPED","reason":None, "url":None,"command":None,
                 "available":bool(project.get("runtime_user") and self.hub.available and self.slurm.available)}
+        # Slurm schedules the compute node. The portal host's topology is unrelated.
+        result["cpu_limits"]={"physical":None,"logical":min(MAX_LOGICAL_CPUS, settings_spec()["cpus"]) if result["available"] else None}
         if rows:
             result.update(self.public(rows[0]))
             result.update(self.jupyter_status(rows[0]))
@@ -409,6 +419,24 @@ class Compute:
         if row["kind"]!="job":
             deny(404,"Job unavailable")
         return self.slurm.call(row["runtime_user"],"logs",{"id":row["id"]})
+
+    @contextlib.contextmanager
+    def project_deletion_guard(self, owner, project_id):
+        from .assets import environment_operation
+        where = ACTIVE_WHERE + " AND owner=? AND project_id=?"
+        params = (*ACTIVE_PARAMS, owner, project_id)
+        # Hold launch admission until the caller commits the deletion marker.
+        with self.guard():
+            self.sync_slurm([row for row in self.rows(where, params) if row["kind"] == "job"])
+            active = self.rows(where, params)
+            if any(row["kind"] == "job" for row in active):
+                deny(409, "Stop or cancel the project's active training jobs before deleting it.")
+            if any(self.jupyter_status(row, reconcile=False)["state"] not in TERMINAL for row in active):
+                deny(409, "Stop the project's Jupyter or terminal session before deleting it.")
+            with self.notebooks.lock, environment_operation(self.core, project_id):
+                if self.notebooks.status(owner, project_id)["state"] != "STOPPED":
+                    deny(409, "Stop the project's Jupyter or terminal session before deleting it.")
+                yield
 
     def clean_projects(self,project_ids):
         with self.guard(), self.db() as db:

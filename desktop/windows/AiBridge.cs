@@ -14,7 +14,6 @@ namespace LabCompute.Desktop {
         CancellationTokenSource pendingAi;
         string pendingId;
         DateTime lastCompletion=DateTime.MinValue;
-        bool inspectingSettings;
         void CancelAi(){if(pendingAi!=null)pendingAi.Cancel();}
         async Task<string> Account(Uri origin,bool ownerOnly=false){
             if(origin==null || !view.Visible || view.CoreWebView2==null)return null;
@@ -33,26 +32,6 @@ namespace LabCompute.Desktop {
                     return Completion.Field(user,"id") as string;
                 }
             }
-        }
-        async Task EditAi(string expectedMember=null){
-            if(inspectingSettings)return;
-            inspectingSettings=true;
-            bool introduction=expectedMember!=null;
-            try{
-                Uri origin=server;string member=await Account(origin);
-                if(introduction && (member!=expectedMember || closing))return;
-                if(member==null){MessageBox.Show(this,"请先登录 LabCompute 账号。","个人 AI 补全");return;}
-                var config=new PersonalAi(storage,origin,member);
-                if(introduction && !config.NeedsIntroduction)return;
-                bool english=(await view.CoreWebView2.ExecuteScriptAsync("document.documentElement.lang.startsWith('en')"))=="true";
-                if(closing || server!=origin || !view.Visible)return;
-                using(var form=new AiSettings(config,member,ssh==null?origin.Authority:ssh.Name,english,introduction)){
-                    if(form.ShowDialog(this)==DialogResult.OK){
-                        CancelAi();if(!closing && view.CoreWebView2!=null)view.CoreWebView2.PostWebMessageAsJson(codec.Serialize(new{type="ai-changed"}));
-                    } else if(introduction && !closing)config.DismissIntroduction();
-                }
-            }catch(Exception){if(!introduction && !closing)MessageBox.Show(this,"无法读取此账号的本地 AI 设置，请检查连接后重试。","LabCompute");}
-            finally{inspectingSettings=false;}
         }
         async void AiMessage(object sender,CoreWebView2WebMessageReceivedEventArgs e){
             Uri from;Uri origin=server;
@@ -76,10 +55,10 @@ namespace LabCompute.Desktop {
                 if(type=="workspace-settings"){
                     switch(Completion.Field(msg,"action") as string){
                         case "connection": ConnectionSettings(); break;
-                        case "mode": ConfigureSsh(); break;
+                        case "mode": ConnectionSettings(); break;
                         case "switch": ConfigureSsh(true); break;
                         case "import": await ImportInvitation(); break;
-                        case "ai": await EditAi(); break;
+                        case "ai": reply(new{type="open-ai-settings"}); break;
                         case "fullscreen": Fullscreen(); break;
                         case "exit":
                             if(MessageBox.Show(this,"退出 LabCompute 工作台？","LabCompute",MessageBoxButtons.OKCancel)==DialogResult.OK)Close();
@@ -87,13 +66,31 @@ namespace LabCompute.Desktop {
                     }
                     return;
                 }
-                if(type=="ai-settings"){await EditAi();return;}
-                if(type=="ai-onboarding"){
-                    var claimed=Completion.Field(msg,"account") as string;
-                    if(!String.IsNullOrEmpty(claimed))await EditAi(claimed);
+                if(type=="ai-settings"){reply(new{type="open-ai-settings"});return;}
+                if(String.IsNullOrEmpty(id)||id.Length>120)return;
+                if(type=="ai-form-read"||type=="ai-form-save"||type=="ai-form-test"||type=="ai-form-key"){
+                    await AiPreferencesMessage(origin,sender,msg,type,id,reply);return;
+                }
+                if(type=="network-read"||type=="network-save"){
+                    var target=ssh;
+                    Action<string> fail=code=>reply(new{type="network-result",id=id,error=code});
+                    if(target==null){fail("no-ssh");return;}
+                    if(frontend==null||sender!=view.CoreWebView2||connecting||await Account(origin)==null||
+                       closing||server!=origin||ssh!=target||sender!=view.CoreWebView2||!view.Visible){
+                        fail("session");return;
+                    }
+                    if(type=="network-save"){
+                        NetworkOptions next;
+                        try{next=NetworkOptions.FromEditor(Completion.Field(msg,"options"));}
+                        catch(System.IO.InvalidDataException){fail("invalid");return;}
+                        if(next.ConflictsWith(target.Endpoint.Port)){fail("reserved");return;}
+                        SaveMode(target,next);
+                    }
+                    reply(new{type="network-result",id=id,options=new{
+                        network.Mode,network.Protocol,network.ProxyPort,network.ProjectPort,network.BrowserPort,network.ServicePort
+                    }});
                     return;
                 }
-                if(String.IsNullOrEmpty(id)||id.Length>120)return;
                 if(type=="notebook-forward"){
                     int epoch=linkEpoch;
                     if(ssh==null || await Account(origin)==null || epoch!=linkEpoch)throw new InvalidOperationException();
@@ -124,6 +121,8 @@ namespace LabCompute.Desktop {
                 if(member==await Account(origin))reply(new{type="ai-result",id=id,text=text});
             }catch(OperationCanceledException){if(type=="ai-complete")reply(new{type="ai-result",id=id,text=""});}
             catch(Exception ex){
+                if(type!=null&&type.StartsWith("ai-form-",StringComparison.Ordinal))reply(new{type="ai-form-result",id=id,error="local"});
+                if(type=="network-read"||type=="network-save")reply(new{type="network-result",id=id,error="io"});
                 if(type=="power-setup" && !closing)MessageBox.Show(this,"远程开机配置失败，请核对工作区连接和本机设置目录权限。","远程开机");
                 if(type=="notebook-forward")reply(new{type="notebook-port",id=id,port=0,error=ex is System.IO.IOException?ex.Message:"项目转发未建立。请检查服务器版本、项目会话和端口是否被占用。"});
                 if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=Completion.IsTlsFailure(ex)?"TLS":ex is InvalidOperationException?ex.Message:"无法连接 AI 厂商，请检查网络或个人配置。"});

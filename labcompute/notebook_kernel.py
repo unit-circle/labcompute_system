@@ -14,6 +14,8 @@ from pathlib import Path
 
 def pin_cpus(cpus):
     os.sched_setaffinity(0, cpus)
+    if os.sched_getaffinity(0) != set(cpus):
+        raise RuntimeError('Allocated notebook CPUs are unavailable')
     # Keep every child on the allocated cores, including processes started by notebook code.
     from ctypes import c_int, c_uint32, c_void_p
     lib = ctypes.CDLL('libseccomp.so.2')
@@ -105,6 +107,7 @@ IPKernelApp.launch_instance()
     args = [sys.executable, '-I', '-c', launcher, '--no-browser', '--ServerApp.sock=/transport/server.sock',
             '--ServerApp.sock_mode=0600', '--ServerApp.root_dir=/workspace', '--ServerApp.allow_remote_access=False',
             '--KernelSpecManager.allowed_kernelspecs=project', '--MappingKernelManager.default_kernel_name=project',
+            '--ServerApp.shutdown_no_activity_timeout=0', '--MappingKernelManager.cull_idle_timeout=0',
             '--ServerApp.extra_static_paths=/lc-static', '--ServerApp.log_level=ERROR']
     os.execv(sys.executable, args)
 

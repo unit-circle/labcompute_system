@@ -5,6 +5,7 @@ import json
 import os
 import secrets
 import socket
+import subprocess
 import tempfile
 import time
 import uuid
@@ -68,6 +69,10 @@ def main():
                     raise RuntimeError('Notebook exited before opening its project socket')
                 time.sleep(.25)
             conn = service.connection('tester', pid)
+            assert service.status('tester', pid)['time_minutes'] == 0 and conn['expires_in'] is None
+            limit = subprocess.check_output(['systemctl', '--user', 'show', service.sessions[pid]['unit'],
+                                             '--property=RuntimeMaxUSec', '--value'], text=True)
+            assert limit.strip() == 'infinity', limit
             try:
                 service.connection('other', pid)
             except CoreError as exc:

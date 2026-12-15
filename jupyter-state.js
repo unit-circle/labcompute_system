@@ -1,14 +1,14 @@
 export const actorEnabled = (state, uid) => state.users.some(u => u.id === uid && u.enabled);
 
-export function sessionActive(project, now = Date.now()) {
+export function sessionActive(project) {
   const s = project?.jupyter;
   return !!s && s.status === 'running' && s.owner === project.owner &&
-    s.projectId === project.id && s.expiresAt > now;
+    s.projectId === project.id;
 }
 
-export function sessionForGpu(state, gpu, now = Date.now()) {
+export function sessionForGpu(state, gpu) {
   if (!Number.isInteger(gpu)) return;
-  return state.projects.find(p => sessionActive(p, now) && p.jupyter.gpu === gpu && actorEnabled(state, p.owner));
+  return state.projects.find(p => sessionActive(p) && p.jupyter.gpu === gpu && actorEnabled(state, p.owner));
 }
 
 export function endJupyter(project, reason = 'stopped') {

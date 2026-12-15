@@ -6,7 +6,7 @@ import socketserver
 import threading
 from urllib.parse import urlsplit
 
-from .downloads import public_addresses, VerifiedHTTPS
+from .downloads import connect_package_host
 
 
 class PackageIndex(http.server.BaseHTTPRequestHandler):
@@ -28,15 +28,7 @@ class PackageIndex(http.server.BaseHTTPRequestHandler):
         sent = False
         try:
             self.connection.settimeout(30)
-            for address in public_addresses(host):
-                conn = VerifiedHTTPS(host, address, 15)
-                try:
-                    conn.connect()
-                    break
-                except OSError:
-                    conn.close()
-            else:
-                raise OSError('Package registry unreachable')
+            conn = connect_package_host(host, lambda: 15)
             conn.request('GET', path, headers={'Accept': 'application/vnd.pypi.simple.v1+json' if index else '*/*'})
             response = conn.getresponse()
             if response.status != 200:

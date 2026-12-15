@@ -19,6 +19,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from .memory_policy import automatic_memory
+from .notebook_cpu import notebook_topology, select_session_cpus, session_cpu_limits
 from . import assets
 from .runtimes import resolve_runtime
 
@@ -68,15 +69,17 @@ class SSHNotebooks:
 
     def status(self, owner, project):
         self.core.project(owner, project)
+        cpu_limits = session_cpu_limits(notebook_topology()) if self.available else {'physical': None, 'logical': None}
         with self.lock:
             s = self.sessions.get(project)
             if s and s['process'].poll() is not None:
                 self._close(project)
                 s = None
             if not s:
-                return {'state': 'STOPPED', 'available': self.available, 'transport': 'ssh', 'reason': self.failures.get(project)}
+                return {'state': 'STOPPED', 'available': self.available, 'transport': 'ssh', 'reason': self.failures.get(project),
+                        'cpu_limits': cpu_limits}
             return dict(s['public'], state='RUNNING' if s['relay'].backend.is_socket() else 'PENDING',
-                        available=True, transport='ssh', memory_bytes=self.memory_usage(s))
+                        available=True, transport='ssh', memory_bytes=self.memory_usage(s), cpu_limits=cpu_limits)
 
     @staticmethod
     def gpu_devices():
@@ -110,16 +113,20 @@ class SSHNotebooks:
                 return current
             if sum(s['owner'] == owner and s['process'].poll() is None for s in self.sessions.values()) >= 4:
                 raise HTTPException(409, 'Account notebook limit reached')
-            count, memory, minutes = values['cpus'], values['memory_mb'], values['time_minutes']
+            count, memory = values['cpus'], values['memory_mb']
             if values.get('memory_mode') == 'auto':
                 reserved = sum(s['public']['memory_mb'] for s in self.sessions.values() if s['process'].poll() is None)
                 memory = automatic_memory(count, values.get('gpus', 0), reserved,
                                           min(262144, int(os.getenv('LABCOMPUTE_MAX_MEMORY_MB', 262144))))
-            cores = sorted(os.sched_getaffinity(0))
-            if count > min(64, len(cores)) or memory > 262144 or minutes > 60:
-                raise HTTPException(422, 'SSH notebooks allow up to 64 CPUs, 256 GiB and 60 minutes')
+            if memory > 262144:
+                raise HTTPException(422, 'SSH notebooks allow up to 256 GiB of memory')
             used = {core for s in self.sessions.values() if s['process'].poll() is None for core in s['cores']}
-            cores.sort(key=lambda core: core in used)
+            topology = notebook_topology()
+            try:
+                cores = select_session_cpus(topology, count, used)
+            except ValueError:
+                limit = session_cpu_limits(topology)['logical']
+                raise HTTPException(422, f'This node supports up to {limit} logical CPUs per notebook') from None
             gpu_count = values.get('gpus', 0)
             target = values.get('gpu_uuid')
             available = self.gpu_devices() if gpu_count else {}
@@ -163,8 +170,9 @@ class SSHNotebooks:
                 self.failures.pop(project, None)
                 cmd = ['systemd-run', '--user', '--pipe', '--wait', '--collect', '--quiet', '--unit=' + unit,
                        '-p', 'BindsTo=' + self.parent, '-p', 'After=' + self.parent,
+                       '-p', 'CPUAffinity=' + ' '.join(map(str, cores)),
                        '-p', 'MemoryMax=' + str(memory) + 'M', '-p', 'MemorySwapMax=0', '-p', 'TasksMax=512',
-                       '-p', 'RuntimeMaxSec=' + str(minutes * 60), '-p', 'NoNewPrivileges=yes',
+                       '-p', 'RuntimeMaxSec=infinity', '-p', 'NoNewPrivileges=yes',
                        sys.executable, '-I', str(Path(__file__).with_name('notebook_kernel.py')), '--check-unit',
                        str(memory * 1024**2), str(folder / 'cgroup'), str(self.root / 'tools/usr/bin/bwrap'), '--unshare-all', '--new-session', '--die-with-parent',
                        '--cap-drop', 'ALL', '--clearenv', '--setenv', 'PATH', '/engine/bin:/usr/bin:/bin',
@@ -228,16 +236,15 @@ class SSHNotebooks:
                 os.chmod(sock, 0o600 if socket_root == base else 0o660)
                 relay.backend = transport / 'server.sock'
                 process = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                config = dict(token=secret, fingerprint=runtime['fingerprint'], python=kernel_path, cores=cores[:count], label=runtime['label'],
+                config = dict(token=secret, fingerprint=runtime['fingerprint'], python=kernel_path, cores=cores, label=runtime['label'],
                               overlay=['/packages/' + str(i) for i in range(len(overlays))], fallback=fallback)
                 process.stdin.write(json.dumps(config).encode())
                 process.stdin.close()
                 from .notebook_kernel import environment_path
                 public = dict(project_python=str(environment_path(runtime['fingerprint']) / 'bin/python'), id=ident, kind='jupyter', owner=owner, project_id=project, project_name=info['name'],
-                              cpus=count, memory_mb=memory, gpus=gpu_count, gpu_uuids=devices, time_minutes=minutes, runtime_id=runtime['id'])
+                              cpus=count, memory_mb=memory, gpus=gpu_count, gpu_uuids=devices, time_minutes=0, runtime_id=runtime['id'])
                 self.sessions[project] = dict(public=public, overlays=tuple(overlays), owner=owner, unit=unit, token=secret, sock=sock,
-                                              cores=cores[:count], devices=devices, folder=folder, process=process, relay=relay, registry=registry,
-                                              expires=time.monotonic()+minutes*60)
+                                              cores=cores, devices=devices, folder=folder, process=process, relay=relay, registry=registry)
                 threading.Thread(target=registry.serve_forever, daemon=True).start()
                 threading.Thread(target=relay.serve_forever, daemon=True).start()
                 threading.Thread(target=self._reap, args=(project, process), daemon=True).start()
@@ -287,7 +294,7 @@ class SSHNotebooks:
         code = process.wait()
         with self.lock:
             if self.sessions.get(project, {}).get('process') is process:
-                if code and time.monotonic() < self.sessions[project]['expires']:
+                if code:
                     self.failures[project] = 'Notebook exited. Check the selected Python environment and the server notebook service.'
                 self._close(project)
 
@@ -296,8 +303,7 @@ class SSHNotebooks:
             if self.status(owner, project)['state'] != 'RUNNING':
                 raise HTTPException(409, 'Start the managed project notebook first')
             s = self.sessions[project]
-            return dict(transport='ssh', socket=str(s['sock']), token=s['token'],
-                        expires_in=max(0, int(s['expires'] - time.monotonic())))
+            return dict(transport='ssh', socket=str(s['sock']), token=s['token'], expires_in=None)
 
     def _close(self, project):
         s = self.sessions[project]

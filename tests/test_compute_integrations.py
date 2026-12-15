@@ -251,6 +251,9 @@ class SlurmPrivacyTest(unittest.TestCase):
                     self.helper,"run",return_value="91") as command:
                 job=spec|{"kind":"job","script":"train.py","image":str(default)}
                 self.assertEqual(self.helper.launch(cfg,uid,job,root),{"scheduler_id":"91"})
+                self.assertIn("--time=10",command.call_args.args[0])
+                with self.assertRaises(ValueError):
+                    self.helper.launch(cfg,uid,job|{"time_minutes":0},root)
                 train_body=command.call_args.kwargs["data"].decode()
                 self.assertIn(str(image),train_body);self.assertNotIn(str(default),train_body)
                 self.assertIn("3.9 python3 -s /workspace/train.py",train_body)
@@ -264,12 +267,19 @@ class SlurmPrivacyTest(unittest.TestCase):
                 allocation_body=command.call_args.kwargs["data"].decode()
                 self.assertIn("--gres=gpu:a:1",command.call_args.args[0])
                 self.assertLess(allocation_body.index("verify-allocation GPU-A"),allocation_body.index("exec /usr/bin/srun"))
+                with self.assertRaises(ValueError):
+                    self.helper.launch(cfg,uid,spec|{"cpus":113},root,{})
+                self.helper.launch(cfg,uid,job|{"cpus":113},root)
+                self.assertIn("--cpus-per-task=113",command.call_args.args[0])
                 self.assertEqual(self.helper.launch(cfg,uid,spec,root,{"JUPYTERHUB_API_TOKEN":ephemeral}),{"scheduler_id":"91"})
             args,kwargs=command.call_args
+            self.assertIn("--time=0",args[0])
             self.assertEqual(set(kwargs["env"]),{"PATH","LC_ALL","APPTAINERENV_JUPYTERHUB_API_TOKEN"})
             self.assertEqual(kwargs["env"]["APPTAINERENV_JUPYTERHUB_API_TOKEN"],ephemeral)
             self.assertIn("--export=ALL",args[0]);self.assertNotIn(ephemeral,str(args))
             body=kwargs["data"].decode()
+            self.assertIn("--ServerApp.shutdown_no_activity_timeout=0",body)
+            self.assertIn("--MappingKernelManager.cull_idle_timeout=0",body)
             self.assertIn(str(image),body);self.assertNotIn(str(default),body)
             self.assertIn("3.9 batchspawner-singleuser jupyterhub-singleuser",body)
             self.assertNotIn(ephemeral,body);self.assertIn(str(libs)+":/lcenv/0:ro",body);self.assertIn("PYTHONPATH=/lcenv/0",body)

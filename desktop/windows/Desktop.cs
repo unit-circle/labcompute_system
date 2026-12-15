@@ -42,14 +42,17 @@ namespace LabCompute.Desktop {
             if(old!=null)old.Dispose();
         }
         string OptionsPath(SshWorkspace target){return Path.Combine(settingsRoot,"SSH",target.ProfileId,"connection.json");}
+        void SaveMode(SshWorkspace target,NetworkOptions next){
+            next.Validate();
+            if(next.ConflictsWith(target.Endpoint.Port))throw new InvalidDataException("工作台占用的本机端口不能用作代理或项目网页端口。");
+            NetworkOptions.Save(OptionsPath(target),next);
+            ReleaseLink();network=next;
+        }
         bool ChooseMode(SshWorkspace target){
             using(var form=new NetworkSettings(NetworkOptions.Read(OptionsPath(target)),target.Name)){
                 if(form.ShowDialog(this)!=DialogResult.OK)return false;
-                var next=form.Selection;
-                if(next.Forward&&next.BrowserPort==target.Endpoint.Port ||next.Reverse&&next.ProxyPort==target.Endpoint.Port){
-                    MessageBox.Show(this,"工作台占用的本机端口不能用作代理或项目网页端口。");return false;
-                }
-                NetworkOptions.Save(OptionsPath(target),next);ReleaseLink();network=next;return true;
+                try{SaveMode(target,form.Selection);return true;}
+                catch(InvalidDataException ex){MessageBox.Show(this,ex.Message);return false;}
             }
         }
         void ConfigureSsh(bool changeServer=false){
@@ -182,7 +185,10 @@ namespace LabCompute.Desktop {
             FormClosed+=(s,e)=>{closing=true;ReleaseLink();if(frontend!=null)frontend.Dispose();if(ssh!=null)ssh.Dispose();};
         }
         void ConnectionSettings() {
-            if(ssh!=null && view.Visible){ConfigureSsh();return;}
+            if(ssh!=null && view.Visible){
+                view.CoreWebView2.PostWebMessageAsJson("{\"type\":\"open-network-settings\"}");
+                return;
+            }
             ShowConnection(sshProfilePath==null ? "输入 LabCompute 服务地址。" : "使用已配置的 SSH 身份连接实验室服务器。");
         }
         void SshDisconnected() {

@@ -204,7 +204,12 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
         mounts+=["--bind",str(path)+":"+dest+":ro"]
         env_dirs.append(dest)
     cpus,mem,gpus,minutes=[payload[k] for k in ("cpus","memory_mb","gpus","time_minutes")]
-    for val,mn,mx in ((cpus,1,8192),(mem,64,67108864),(gpus,0,256),(minutes,1,525600)):
+    if payload["kind"]=="jupyter":
+        require(type(cpus) is int and cpus<=112)
+        minutes=0  # New and queued legacy notebook requests use Slurm's unlimited wall time.
+    else:
+        require(type(minutes) is int and 1<=minutes<=525600)
+    for val,mn,mx in ((cpus,1,8192),(mem,64,67108864),(gpus,0,256)):
         require(type(val) is int and mn<=val<=mx)
     sbatch=["/usr/bin/sbatch","--parsable","--nodes=1","--ntasks=1","--job-name=lc-"+ident,"--chdir=/",
             "--cpus-per-task="+str(cpus),"--mem="+str(mem)+"M","--time="+str(minutes),"--output="+str(spool/(ident+".log")),
@@ -257,7 +262,8 @@ def launch(cfg, username, payload, spool, env_for_hub=None):
             require(isinstance(value,str) and len(value)<=16384 and "\x00" not in value)
             env["APPTAINERENV_"+key]=value
         cmd+=["batchspawner-singleuser","jupyterhub-singleuser",
-              "--ServerApp.root_dir=/workspace","--ServerApp.default_url=/lab"]
+              "--ServerApp.root_dir=/workspace","--ServerApp.default_url=/lab",
+              "--ServerApp.shutdown_no_activity_timeout=0","--MappingKernelManager.cull_idle_timeout=0"]
     # sbatch sees only the explicit env dict below. Named --export lists implicitly load
     # the runtime user's login environment and may hold jobs for non-login project uids.
     sbatch.append("--export=ALL")

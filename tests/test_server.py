@@ -99,6 +99,89 @@ class PortalCase(unittest.TestCase):
         cls.temp.cleanup()
 
 
+class TestWorkspaceOverview(PortalCase):
+    def test_separate_workspace_scopes(self):
+        route = '/api/ops/workspace'
+        self.member.call('GET',route,expect=403)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root/'runs').mkdir()
+            (root/'unlisted').mkdir()
+            with patch.dict(os.environ, LABCOMPUTE_PERSONAL_ROOT=folder, LABCOMPUTE_PERSONAL_LOCAL_PORT='18888'), \
+                    patch('labcompute.ops.subprocess.run', side_effect=OSError):
+                report = self.admin.call('GET',route)
+            self.assertEqual(report['personal']['folders'],['runs'])
+            self.assertEqual(report['personal']['local_port'],18888)
+            self.assertEqual(report['personal']['state'],'unknown')
+            self.assertIn('total', report['project_volume'])
+        with patch.dict(os.environ, LABCOMPUTE_PERSONAL_ROOT=''):
+            self.assertIsNone(self.admin.call('GET',route)['personal'])
+        manager = Client(self.base)
+        pending = secrets.token_urlsafe(22)
+        self.admin.call('POST','/api/accounts',{'id':'new_admin','label':'New admin','password':pending},201)
+        self.admin.call('PATCH','/api/accounts/new_admin',{'role':'admin'})
+        manager.call('POST','/api/auth/login',{'username':'new_admin','password':pending})
+        password = secrets.token_urlsafe(22)
+        manager.call('POST','/api/auth/password',{'current_password':pending,'new_password':password},204)
+        manager.call('POST','/api/auth/login',{'username':'new_admin','password':password})
+        with patch('labcompute.ops._personal_workspace') as private:
+            self.assertNotIn('personal', manager.call('GET',route))
+            private.assert_not_called()
+
+
+class TestProjectDeletion(PortalCase):
+    def test_deletion_is_private_and_only_removes_the_target(self):
+        name = '托盘分拣'
+        pid = self.member.call('POST', '/api/projects', {'name': name}, 201)['id']
+        route = '/api/projects/' + pid
+        core = self.app.state.core
+        directory = core.project_dir('member_one', pid)
+        (directory / 'train.py').write_text('pass')
+        library = core.libraries / pid
+        (library / 'run.txt').write_text('disposable')
+        filename, raw = make_wheel('deletion_fixture')
+        ids = []
+        for client, destination in ((self.member, {'scope':'project', 'project_id':pid}),
+                                    (self.admin, {'scope':'shared'})):
+            query = urlencode(dict(destination, filename=filename))
+            item = client.call('POST', '/api/packages/upload?' + query, raw, 201)['package']
+            ids.append(storage(core) / 'files' / item['id'])
+
+        for wrong_owner in (self.admin, self.stranger):
+            wrong_owner.call('DELETE', route, {'confirm':name}, 404)
+        self.member.call('DELETE', route, {'confirm':name+'x'}, 422)
+        self.assertTrue((directory / 'train.py').is_file())
+        self.member.call('DELETE', route, {'confirm':name}, 204)
+        self.assertFalse(directory.exists())
+        self.assertFalse(library.exists())
+        self.assertFalse(ids[0].exists())
+        self.assertTrue(ids[1].is_file())
+        self.assertTrue(core.project_dir('member_one', self.project).is_dir())
+        self.assertTrue(core.project_dir('member_two', self.other).is_dir())
+        self.member.call('GET', route, expect=404)
+        self.member.call('DELETE', route, {'confirm':name}, 404)
+        new = self.member.call('POST', '/api/projects', {'name':name}, 201)
+        self.assertNotEqual(new['id'], pid)
+
+    def test_failed_filesystem_cleanup_can_be_retried(self):
+        name = 'Interrupted deletion'
+        pid = self.member.call('POST', '/api/projects', {'name':name}, 201)['id']
+        route = '/api/projects/' + pid
+        core = self.app.state.core
+        with patch('labcompute.core._purge_staged', side_effect=PermissionError('busy')):
+            response = self.member.call('DELETE', route, {'confirm':name}, 503)
+            self.assertIn('Retry deletion', response['detail'])
+        # Reopen the persisted database as a new process would.
+        self.assertTrue(type(core)(core.root).project_view('member_one', pid)['deleting'])
+        self.assertTrue(next(p for p in self.member.call('GET', '/api/projects')['projects']
+                             if p['id'] == pid)['deleting'])
+        self.member.call('PATCH', route, {'name':'reopened'}, 404)
+        self.member.call('POST', '/api/projects', {'name':name}, 409)
+        self.member.call('DELETE', route, {'confirm':name}, 204)
+        self.assertFalse((core.trash / ('project-'+pid)).exists())
+        self.assertFalse((core.libraries / pid).exists())
+
+
 class TestSharedArchiveCommands(PortalCase):
     def test_private_link_transfer_progress_and_visibility(self):
         route='/api/packages/transfers'
@@ -253,6 +336,21 @@ class TestPortal(PortalCase):
         self.assertIn(b'live.js',self.admin.call('GET','/'))
         self.assertIn(b'app.js',self.admin.call('GET','/preview/'))
 
+    def test_builtin_cover_validation_and_static_assets(self):
+        route='/api/projects/'+self.project
+        for art in ('chip-tray','wafer','vision','robot','dual-arm','turbine','optics','compute'):
+            with self.subTest(art=art):
+                image=self.member.call('GET','/project-covers/'+art+'.webp')
+                self.assertEqual((image[:4],image[8:12]),(b'RIFF',b'WEBP'))
+                project=self.member.call('PATCH',route,{'cover':{'art':art}})
+                self.assertEqual(project['cover'],{'art':art})
+        for legacy in ('chips','general'):
+            self.member.call('PATCH',route,{'cover':{'art':legacy}})
+        for invalid in ({'art':'missing'},{'art':[]},{'art':'compute','image_id':'x'}):
+            self.member.call('PATCH',route,{'cover':invalid},422)
+        self.member.call('GET','/project-covers/missing.webp',expect=404)
+        self.member.call('PATCH',route,{'cover':None})
+
     def test_gallery_privacy(self):
         png=base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2X8AAAAASUVORK5CYII=')
         query=urlencode({'scope':'project','project_id':self.project,'filename':'cover.png','label':'My image'})
@@ -352,16 +450,16 @@ class TestPortal(PortalCase):
                         self.assertEqual(retry['selected'],[retained])
                         self.assertEqual(retry['env'],{'race-probe':'1.0'})
 
-    def test_full_page_preview_is_private_bounded_and_can_remove_large_artifacts(self):
-        from labcompute.core import TEXT_LIMIT
-        from labcompute.file_preview import EXCERPT_BYTES
+    def test_project_viewer_opens_large_text_and_preserves_private_artifacts(self):
+        from labcompute.file_preview import PROBE_BYTES
 
         project = self.member.call('POST','/api/projects',{'name':'File previews'},201)['id']
         route = '/api/projects/'+project
-        large = b'a'*(EXCERPT_BYTES-1)+'测'.encode()+b'1'*(TEXT_LIMIT+1)
+        large = b'a'*(PROBE_BYTES-1)+'测'.encode()+b'1'*(4*1024**2+1)
         png = base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2X8AAAAASUVORK5CYII=')
         cases = [('notes.txt',b'two\r\nlines\r\n','text'),('plot.png',png,'image'),
-                 ('weights.pt',b'\0\x02a\r\n','binary'),('metrics.log',large,'excerpt'),
+                 ('weights.pt',b'\0\x02a\r\n','binary'),('metrics.log',large,'text'),
+                 ('late-binary.dat',b'a'*PROBE_BYTES+b'\x00','binary'),
                  ('ascii-data.pdf',b'%PDF-1.4\nend','binary')]
         for name, data, mode in cases:
             self.member.call('POST',route+'/upload?'+urlencode({'path':name}),data,201)
@@ -373,12 +471,13 @@ class TestPortal(PortalCase):
             if mode=='text':
                 old = self.member.call('GET',route+'/file?'+urlencode({'path':name}))
                 self.assertEqual((record['content'],record['etag']), (old['content'],old['etag']))
+                self.assertEqual(record['content'].encode(),data)
             elif mode=='image':
                 self.assertEqual((record['width'],record['height'],record['mime']), (1,1,'image/png'))
                 self.assertEqual(base64.b64decode(record['base64']),png)
-            elif mode=='excerpt':
-                self.assertEqual(record['content'],'a'*(EXCERPT_BYTES-1))
-                self.assertEqual(record['tail'],'1'*EXCERPT_BYTES)
+            else:
+                self.assertFalse({'content','base64'} & record.keys())
+            if name=='metrics.log':
                 location = self.app.state.core.project_dir('member_one',project) / name
                 with location.open('ab') as f:
                     f.write(b'updated')
@@ -387,8 +486,41 @@ class TestPortal(PortalCase):
                 self.admin.call('DELETE',route+'/file?'+urlencode({'path':name,'etag':updated['revision']}),expect=404)
                 self.member.call('DELETE',route+'/file?'+urlencode({'path':name,'etag':updated['revision']}),expect=204)
                 self.member.call('GET',route+'/file?'+query,expect=404)
-            else:
-                self.assertFalse({'content','base64'} & record.keys())
+
+    def test_save_text_larger_than_generic_body_limit(self):
+        route = '/api/projects/'+self.project+'/file'
+        name = 'large-text.txt'
+        content = 'a'*(16*1024**2)+'结束'
+        initial = self.member.call('PUT',route,{'path':name,'content':content})
+        self.assertEqual(initial['size'],len(content.encode()))
+        update = json.dumps({'path':name,'content':content+'!', 'etag':initial['etag']}).encode()
+        # Send the next complete edit without a Content-Length to exercise the ASGI byte counter.
+        req = Request(self.base+route)
+        self.member.jar.add_cookie_header(req)
+        conn = http.client.HTTPConnection(req.host,timeout=45)
+        try:
+            conn.request('PUT',route,body=(update[i:i+262144] for i in range(0,len(update),262144)),
+                         headers={'X-LabCompute':'1','Content-Type':'application/json','Cookie':req.get_header('Cookie')},
+                         encode_chunked=True)
+            response = conn.getresponse()
+            self.assertEqual(response.status,200,response.read(500))
+        finally:
+            conn.close()
+        saved = self.member.call('GET',route+'?'+urlencode({'path':name,'preview':'true'}))
+        self.assertEqual((saved['mode'],saved['content']),('text',content+'!'))
+        self.member.call('PUT',route,{'path':name,'content':'stale','etag':initial['etag']},expect=409)
+        self.stranger.call('PUT',route,b'malformed',expect=404)
+        Client(self.base).call('PUT',route,b'malformed',expect=401)
+        self.member.call('POST','/api/projects',expect=413,headers={'Content-Length':str(len(update))})
+
+    def test_upload_limit_is_optional(self):
+        route='/api/projects/'+self.project+'/upload?path='
+        core=self.app.state.core
+        self.assertEqual(core.upload_limit,0)
+        data=b'hello'
+        with patch.object(core,'upload_limit',len(data)-1):
+            self.member.call('POST',route+'limited.dat',data,413)
+        self.member.call('POST',route+'limited.dat',data,201)
 
     def test_storage_full_and_unavailable_compute(self):
         filename,raw=make_wheel('space_probe')

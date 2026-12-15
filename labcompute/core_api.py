@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.background import BackgroundTask
 
-from .core import Core, CoreError, SESSION_TTL, TEXT_LIMIT
+from .core import Core, CoreError, SESSION_TTL
 from .file_preview import describe_file
 
 router = APIRouter()
@@ -65,6 +65,10 @@ class NewProject(Payload):
     cover: dict[str, Any] | None = None
 
 
+class ProjectDeletion(Payload):
+    confirm: str = Field(min_length=1, max_length=64)
+
+
 class ProjectEdit(Payload):
     cuda_toolkit: str | None = Field(default=None, max_length=8)
     name: str | None = Field(default=None, min_length=1, max_length=64)
@@ -80,7 +84,7 @@ class Folder(Payload):
 
 
 class TextFile(Folder):
-    content: str = Field(max_length=TEXT_LIMIT)
+    content: str
     etag: str | None = Field(default=None, max_length=100)
     new_path: str | None = Field(default=None, min_length=1, max_length=2048)
 
@@ -174,12 +178,30 @@ def project(request: Request, project_id: str):
     return core(request).project_view(actor(request)["id"], project_id)
 
 
+@router.delete("/projects/{project_id}", status_code=204)
+def delete_project(request: Request, project_id: str, body: ProjectDeletion):
+    core(request).delete_project(actor(request)["id"], project_id, body.confirm)
+    return Response(status_code=204)
+
+
 @router.patch("/projects/{project_id}")
 def change_project(request: Request, project_id: str, body: ProjectEdit):
     user=actor(request)
     if body.preferred_device and core(request).project(user["id"],project_id)["preferred_device"]!=body.preferred_device:
         check_device(request,user,body.preferred_device)
     return core(request).update_project(user["id"], project_id, body.model_dump(exclude_unset=True))
+
+
+@router.patch("/projects/{project_id}/entry", status_code=204)
+def rename_entry(request: Request, project_id: str, path: str, revision: str, name: str):
+    core(request).change_entry(actor(request)["id"], project_id, path, revision, name)
+    return Response(status_code=204)
+
+
+@router.delete("/projects/{project_id}/folders", status_code=204)
+def delete_folder(request: Request, project_id: str, path: str, revision: str):
+    core(request).change_entry(actor(request)["id"], project_id, path, revision)
+    return Response(status_code=204)
 
 
 @router.get("/projects/{project_id}/files")
@@ -239,7 +261,7 @@ async def upload(request: Request, project_id: str, path: str):
     user = await run_in_threadpool(actor, request)
     limit = service.upload_limit
     length = request.headers.get("content-length")
-    if length and (not length.isdigit() or int(length) > limit):
+    if length and (not length.isdigit() or (limit and int(length) > limit)):
         raise CoreError(413, "Project file upload is too large")
     count = 0
     staging = service.upload_target(user["id"], project_id, path)
@@ -247,7 +269,7 @@ async def upload(request: Request, project_id: str, path: str):
     try:
         async for chunk in request.stream():
             count += len(chunk)
-            if count > limit:
+            if limit and count > limit:
                 raise CoreError(413, "Project file upload is too large")
             if chunk:
                 await run_in_threadpool(out.write, chunk)

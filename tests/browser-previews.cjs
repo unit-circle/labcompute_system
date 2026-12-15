@@ -17,7 +17,8 @@ async function exercise(browser,base){
     const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j2X8AAAAASUVORK5CYII=','base64');
     const binary=Buffer.from([0,2,8,0,210,9,255]);
     const header='epoch,loss <per project>\n';
-    const log=Buffer.from(header+'0,0.175\n'.repeat(560000)+'training finished\n');
+    const log=Buffer.from(header+('0,0.175,'.repeat(80)+'\n').repeat(6800)+'training finished\n');
+    assert.ok(log.length>4*1024*1024);
     for(const [name,content] of [['model.pt',binary],['metrics.log',log],['result.png',png]]){
       const written=await context.request.post(base+'/api/projects/'+project+'/upload',{headers,params:{path:name},data:content});
       assert.equal(written.status(),201);
@@ -41,19 +42,19 @@ async function exercise(browser,base){
     await page.reload();
     await page.getByRole('img',{name:'result.png'}).waitFor();
     await back.click();
-    await open('metrics.log');
-    const excerpt=await page.getByRole('region',{name:'文件预览'}).locator('pre').textContent();
-    assert.ok(excerpt.startsWith(header)&&excerpt.length<=65536);
-    await page.getByRole('button',{name:'末尾',exact:true}).click();
-    const tail=page.getByRole('region',{name:'文件预览'}).locator('pre');
-    assert.ok((await tail.innerText()).endsWith('training finished\n'));
-    const position=await tail.evaluate(el=>el.scrollTop);
-    assert.ok(position>0);
-    await page.locator('[data-act=theme]').click();
-    assert.equal(await tail.evaluate(el=>el.scrollTop),position);
-    assert.equal(await page.locator('[data-act=theme]').evaluate(el=>el===document.activeElement),true);
-    await page.getByRole('button',{name:'开头',exact:true}).click();
-    assert.equal(await tail.textContent(),excerpt);
+    await page.locator('.live-files').getByRole('link',{name:/metrics\.log/}).first().click();
+    const code=page.getByRole('textbox',{name:'代码内容'});
+    assert.ok(await code.isEditable());
+    assert.ok((await code.inputValue())===log.toString());
+    await code.press('Control+End');
+    const edited='run verified';
+    await page.keyboard.insertText(edited);
+    const save=page.waitForResponse(r=>r.url()===base+'/api/projects/'+project+'/file'&&r.request().method()==='PUT');
+    await page.locator('[data-act=editorsave]').click();
+    assert.equal((await save).status(),200);
+    await page.waitForFunction(()=>document.querySelector('[data-editor-status]')?.textContent==='已保存');
+    const saved=await context.request.get(base+'/api/projects/'+project+'/file',{params:{path:'metrics.log'}});
+    assert.ok((await saved.json()).content===log.toString()+edited);
     await back.click();
     await open('model.pt');
     const url=await page.getByRole('link',{name:'下载原文件'}).getAttribute('href');
@@ -68,5 +69,5 @@ async function exercise(browser,base){
   }finally{await context.close()}
 }
 
-withPortalBrowser(exercise).then(()=>console.log('PASS full-page project file viewer: image, bounded log excerpt, model download, reload, mobile, English and confirmed deletion.'))
+withPortalBrowser(exercise).then(()=>console.log('PASS full-page project file viewer: image, large editable log with exact saved content, model download, reload, mobile, English and confirmed deletion.'))
   .catch(e=>{console.error(e.stack);process.exitCode=1});

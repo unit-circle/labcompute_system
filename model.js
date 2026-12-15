@@ -37,7 +37,20 @@ function seed(){
 }
 export function readState(){
  const raw=localStorage.getItem(storeKey);
- if(raw){const data=JSON.parse(raw);data.gallery??=defaultGallery();return data}
+ if(raw){
+   const data=JSON.parse(raw);
+   data.gallery??=defaultGallery();
+   const legacy=data.projects.map(p=>p.jupyter).filter(s=>s&&'expiresAt' in s);
+   for(const session of legacy){
+     if(session.status==='running'&&session.expiresAt<=Date.now()){
+       session.status='stopped';
+       session.stoppedAt=session.expiresAt;
+     }
+     delete session.expiresAt;
+   }
+   if(legacy.length)saveState(data);
+   return data;
+ }
  const data=seed();saveState(data);return data;
 }
 export function saveState(data){localStorage.setItem(storeKey,JSON.stringify(data))}

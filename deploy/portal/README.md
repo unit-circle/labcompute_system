@@ -27,7 +27,9 @@ sudo -u labcompute env HOME=/var/lib/labcompute-worker \
   podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}} {{.Store.GraphRoot}}'
 ```
 
-安装验收应看到 rootless 为 true、cgroup 为 v2、GraphRoot 位于项目数据根之外。使用一份已知的小型 wheel 验证发布，再让普通成员在自己的 CPU 作业中导入它；实际 CUDA/PyTorch 版本按节点镜像检查。每次构建默认限制 4 GiB 解包空间、150000 项，共享和私有环境合计默认 40 GiB。大型 CUDA 依赖可在宿主内存、磁盘与配额允许时调整 `LABCOMPUTE_ENV_BUILD_BYTES`、`LABCOMPUTE_ENV_MAX_ENTRIES`、`LABCOMPUTE_ENV_CACHE_BYTES`，再复验构建及并发限制。[Podman 环境信息](https://docs.podman.io/en/latest/markdown/podman-info.1.html) · [Podman 容器运行参数](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
+安装验收应看到 rootless 为 true、cgroup 为 v2、GraphRoot 位于项目数据根之外。使用一份已知的小型 wheel 验证发布，再让普通成员在自己的 CPU 作业中导入它。实际 CUDA/PyTorch 版本按节点镜像检查。
+
+单次环境构建默认按磁盘和缓存剩余空间分配。Podman 离线构建还按宿主机可用内存分配临时文件系统。清除 `LABCOMPUTE_ENV_BUILD_BYTES` 或设为 `0` 即可取消旧部署的单次字节限额，正整数可设置独立限额。共享和私有环境合计的缓存预算由 `LABCOMPUTE_ENV_CACHE_BYTES` 控制（默认 40 GiB），每次构建的文件与目录数由 `LABCOMPUTE_ENV_MAX_ENTRIES` 控制（默认 150000 项）。[Podman 环境信息](https://docs.podman.io/en/latest/markdown/podman-info.1.html) · [Podman 容器运行参数](https://docs.podman.io/en/latest/markdown/podman-run.1.html)
 
 ## 运维检查
 
@@ -53,6 +55,8 @@ install -m 0700 deploy/portal/labcompute-connect.py ~/.ssh/labcompute-connect/re
 ### 软件库和计算环境维护
 
 「软件包 → 公共库命令行安装」支持同时导入多个具名 PyPI 包及其兼容 wheel 依赖，例如 `pip3 install torch torchvision`。可用 `==` 固定版本，解析依据是服务端 Python。公共库按发行包和构建管理，成员在项目环境中选用。管理员可删除未被引用的版本。工作台回收中断传输的临时文件、构建暂存目录，以及闲置超过七天且归档仍齐全的未引用环境缓存。
+
+门户服务可设置 `LABCOMPUTE_DOWNLOAD_PROXY=http://127.0.0.1:17890`，端口应从服务器可达。重启门户后，包索引、元数据、安装包、URL 导入及项目内置 PyPI 转发均通过此 HTTP CONNECT 代理。代理可按 `pypi.org` 和 `files.pythonhosted.org` 域名分流。其他下载域名经公网地址校验后通过同一代理连接已核验的 IP，并按原域名验证 TLS 证书。代理离线时请求报错，已配置代理的实例不会自动回退直连。
 
 项目创建和项目设置可选择标准目录 `/usr/local/cuda-M.m` 中的 CUDA Toolkit。SSH 项目会话与 Slurm 作业在启动时使用所选 Toolkit 的只读挂载。服务器管理页的 NVIDIA 驱动选择记录维护意向，驱动的实际安装和主机重启由维护人员在维护窗口进行。
 

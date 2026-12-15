@@ -44,33 +44,14 @@ class DesktopEditorWindowTest {
         // Set a distinct bound document first. Hash-only navigation would retain
         // the previous in-memory portal identity.
         core.Navigate(server.AbsoluteUri+"?qa="+name+"#editor?id="+Uri.EscapeDataString(fixture[name+"Project"])+"&path=main.py");
-        if (introduced.Add(name)) {
-            Button skip=null;
-            await Wait("optional AI setup for "+name,()=>{
-                skip=Application.OpenForms.Cast<Form>().Where(f=>f.GetType().Name=="AiSettings")
-                    .SelectMany(All).OfType<Button>().FirstOrDefault(b=>b.Text=="跳过，进入工作区");
-                return Task.FromResult(skip!=null);
-            });
-            skip.PerformClick();
-        }
         await Wait("Monaco in "+name,()=>Visible("document.querySelector('.monaco-editor .view-lines') && location.search==='?qa="+name+"'"));
         await Wait("native AI bridge for "+name,()=>Visible("document.querySelector('[data-ide=ai]')?.textContent.includes('关闭')"));
     }
-    static async Task<Form> Settings(string name) {
-        if(Application.OpenForms.Cast<Form>().Any(f=>f.GetType().Name=="AiSettings"))
-            throw new Exception("Unexpected repeated first-login prompt");
+    static async Task Settings() {
         await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('[data-ide=ai]').click()");
-        Form dialog=null;
-        await Wait("native settings for "+name,()=>{
-            dialog=Application.OpenForms.Cast<Form>().FirstOrDefault(f=>f.GetType().Name=="AiSettings"&&f.Text.EndsWith(name));
-            return Task.FromResult(dialog!=null);
-        });
-        return dialog;
+        await Wait("inline AI settings",()=>Visible("document.querySelector('.ai-inline input[type=password]') && location.hash==='#personalai'"));
+        if(Application.OpenForms.Cast<Form>().Any(f=>f.GetType().Name=="AiSettings"))throw new Exception("Native dialog opened");
     }
-    static IEnumerable<Control> All(Control parent) {
-        foreach(Control c in parent.Controls){yield return c;foreach(var nested in All(c))yield return nested;}
-    }
-    static readonly HashSet<string> introduced=new HashSet<string>();
     static async Task Test() {
         await Wait("WebView2",()=>Task.FromResult(view.CoreWebView2!=null&&view.Visible),35);
         await Wait("portal login",()=>Visible("document.querySelector('#login-form')"));
@@ -107,25 +88,32 @@ class DesktopEditorWindowTest {
                 await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png,file);
             await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('[data-ide=ai]').focus()");
         }
-        var dialog=await Settings("nativefirst");
-        var key=Field<TextBox>(dialog,"key");
-        All(dialog).OfType<Button>().Single(x=>x.Text=="测试 API 补全").PerformClick();
-        await Wait("API test requires a personal key",()=>Task.FromResult(All(dialog).OfType<Label>().Any(x=>x.Text=="请填写模型 ID 和个人 API Key。")));
-        if(key.Text.Length!=0||!key.UseSystemPasswordChar)throw new Exception("Key masking or initial state");
-        Field<TextBox>(dialog,"model").Text="native-qa-personal-model";
-        All(dialog).OfType<Button>().Single(x=>x.Text=="保存").PerformClick();
-        await Wait("save first profile",()=>Task.FromResult(dialog.IsDisposed||!dialog.Visible));
-        await Enter("second");
-        var second=await Settings("nativesecond");
-        if(Field<TextBox>(second,"model").Text=="native-qa-personal-model"||Field<CheckBox>(second,"enabled").Checked)
-            throw new Exception("Account-specific settings leaked");
-        All(second).OfType<Button>().Single(x=>x.Text=="取消").PerformClick();
-        await Enter("first");
-        var again=await Settings("nativefirst");
-        if(Field<TextBox>(again,"model").Text!="native-qa-personal-model")throw new Exception("First account model was not retained");
-        All(again).OfType<Button>().Single(x=>x.Text=="取消").PerformClick();
+        await Settings();
+        await core.ExecuteScriptAsync("document.querySelector('[data-probe]').click()");
+        await Wait("blank test without key",()=>Visible("document.querySelector('.ai-inline [role=status]')?.textContent.includes('API Key')"));
+        await core.ExecuteScriptAsync(@"{
+            const form=document.querySelector('.ai-inline');
+            form.elements.model.value='native-qa-personal-model';
+            form.querySelector('[data-secret]').value='disposable-test-value';
+            form.requestSubmit();
+        }");
+        await Wait("save settings",()=>Visible("document.querySelector('.ai-inline [role=status]')?.textContent.includes('已保存')"));
+        await Enter("second");await Settings();
+        if(await IsTrue("document.querySelector('.ai-inline').elements.model.value==='native-qa-personal-model' || !document.querySelector('.ai-inline').elements.erase.parentElement.hidden"))
+            throw new Exception("Settings leaked between profiles");
+        await Enter("first");await Settings();
+        if(!await IsTrue("document.querySelector('.ai-inline').elements.model.value==='native-qa-personal-model' && !document.querySelector('.ai-inline').elements.erase.parentElement.hidden && !document.querySelector('[data-secret]').value"))
+            throw new Exception("First profile model or masked key status lost");
+        await core.ExecuteScriptAsync("document.querySelector('.ai-inline').elements.erase.click();document.querySelector('.ai-inline').requestSubmit()");
+        await Wait("removed disposable key",()=>Visible("document.querySelector('.ai-inline').elements.erase.parentElement.hidden"));
+        await core.ExecuteScriptAsync("location.hash='explorer'");
+        await Wait("native file explorer",()=>Visible("document.querySelector('.file-browser tbody')?.innerText.includes('main.py')"));
+        await core.ExecuteScriptAsync("document.querySelector('.file-browser tbody a[href*=main]').click()");
+        await Wait("explorer to Monaco",()=>Visible("location.hash.includes('from=explorer') && document.querySelector('.monaco-editor .view-lines')"));
+        await core.ExecuteScriptAsync("document.querySelector('[data-act=editorback]').click()");
+        await Wait("Monaco to explorer",()=>Visible("document.querySelector('.file-browser tbody')?.innerText.includes('main.py')"));
         view.CoreWebView2.CookieManager.DeleteAllCookies();
-        Console.WriteLine("PASS shipped WinForms/WebView2 window, project Monaco, native AI settings, masked key and isolation between two accounts. No provider calls.");
+        Console.WriteLine("PASS shipped WinForms/WebView2 window, project Monaco, file explorer, inline AI settings, masked key and isolation between two accounts. No provider calls.");
     }
     [STAThread] static int Main(string[] args) {
         int code=1;

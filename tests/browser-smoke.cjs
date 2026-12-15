@@ -15,7 +15,7 @@ const {setTimeout:delay} = require('node:timers/promises');
 const checkout = path.resolve(__dirname, '..');
 const newPassword = () => crypto.randomBytes(24).toString('base64url');
 
-async function startPortal(data, discoverLocalInterpreters) {
+async function startPortal(data, discoverLocalInterpreters, personalFiles) {
   const runtimeConfig=path.join(data,'browser-runtime-catalog.json');
   // Isolate the disposable server even on a workstation with a production site catalog.
   await fs.writeFile(runtimeConfig,'{}',{flag:'wx'});
@@ -33,6 +33,12 @@ async function startPortal(data, discoverLocalInterpreters) {
   ].join('\n');
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('LABCOMPUTE_')));
   env.PYTHONDONTWRITEBYTECODE = '1';
+  if(personalFiles){
+    env.LABCOMPUTE_PERSONAL_ROOT=path.join(data,'personal');
+    env.LABCOMPUTE_PERSONAL_FILES='1';
+    for(const key of ['projects','notebooks','datasets','models','runs'])
+      await fs.mkdir(path.join(env.LABCOMPUTE_PERSONAL_ROOT,key),{recursive:true});
+  }
   if (!discoverLocalInterpreters) env.LABCOMPUTE_COMPUTE_CONFIG = runtimeConfig;
   const python = process.env.LABCOMPUTE_TEST_PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
   const proc = spawn(python, ['-c',launcher,data], {cwd:checkout, env, windowsHide:true, stdio:['ignore','pipe','inherit']});
@@ -210,12 +216,12 @@ async function exercise(browser,base,server) {
   } finally {await Promise.all([context.close(),memberContext.close()])}
 }
 
-async function withPortalBrowser(scenario, {discoverLocalInterpreters=false}={}){
+async function withPortalBrowser(scenario, {discoverLocalInterpreters=false,personalFiles=false}={}){
   const parent = await fs.realpath(process.env.LABCOMPUTE_TEST_TMP || os.tmpdir());
   const data = await fs.mkdtemp(path.join(parent,'labcompute-browser-'));
   let server,browser;
   try {
-    server = await startPortal(data, discoverLocalInterpreters);
+    server = await startPortal(data, discoverLocalInterpreters, personalFiles);
     browser = await chromium.launch({
       headless:true,executablePath:process.env.LABCOMPUTE_BROWSER_EXECUTABLE || undefined
     });

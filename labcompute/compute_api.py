@@ -34,6 +34,8 @@ class Limits(BaseModel):
 
 
 class NotebookLimits(Limits):
+    # Older desktop versions still send their former default duration.
+    time_minutes:int=Field(default=0,ge=0,deprecated=True)
     memory_mode: Literal["manual", "auto"] = "manual"
 
 
@@ -52,6 +54,7 @@ def install_compute(app):
     app.state.compute=service
     app.state.gpu_software=NodeSoftware()
     app.state.core.before_disable=service.stop_account
+    app.state.core.project_deletion_guard=service.project_deletion_guard
 
     async def unavailable(request,exc):
         return JSONResponse({"detail": str(exc)},status_code=503,headers={"Cache-Control":"no-store"})

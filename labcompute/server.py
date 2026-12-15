@@ -7,6 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -16,7 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from . import assets, assets_api, compute_api, core_api, intelligence, ops
 from .core import Core
 from .backup import workspace_lock, writer_lock
-from .web_assets import COMMON, DEMO
+from .web_assets import COMMON, DEMO, PROJECT_COVERS
 
 WEB=Path(__file__).resolve().parents[1]
 CSP=("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
@@ -29,16 +30,22 @@ class OwnerSetup(BaseModel):
     label:str|None=Field(default=None,max_length=64)
 
 
+def file_body(method, path):
+    if method == 'PUT':
+        return re.fullmatch(r'/api/projects/[^/]+/file', path) is not None
+    return method == 'POST' and (path in ('/api/packages/upload', '/api/gallery/upload') or
+                                 re.fullmatch(r'/api/projects/[^/]+/upload', path) is not None)
+
+
 class BodyLimit:
-    """Bound JSON requests even when clients send a chunked body. File routes enforce their own limits."""
+    """Bound ordinary API requests, including clients sending chunked bodies."""
     def __init__(self,app):
         self.app=app
 
     async def __call__(self,scope,receive,send):
         path=scope.get('path','')
         if (scope['type']!='http' or scope['method'] not in ('POST','PUT','PATCH','DELETE') or
-                path in ('/api/packages/upload','/api/gallery/upload') or
-                re.fullmatch(r'/api/projects/[^/]+/upload',path)):
+                file_body(scope['method'], path)):
             return await self.app(scope,receive,send)
         remaining=16*1024**2
         async def bounded():
@@ -127,10 +134,17 @@ def create_app(root=None,*,production=None,local_setup=None):
                 return JSONResponse({'detail':'Use a same-origin LabCompute client.'},403)
         if unsafe:
             cl=request.headers.get('content-length')
-            streamed=(request.url.path in ('/api/packages/upload','/api/gallery/upload') or
-                      re.fullmatch(r'/api/projects/[^/]+/upload',request.url.path))
-            if cl is not None and (len(cl)>20 or not cl.isascii() or not cl.isdecimal() or (not streamed and int(cl)>16*1024**2)):
+            is_file_body=file_body(request.method,request.url.path)
+            if cl is not None and (len(cl)>20 or not cl.isascii() or not cl.isdecimal() or (not is_file_body and int(cl)>16*1024**2)):
                 return JSONResponse({'detail':'Request body too large.'},413)
+            if is_file_body and request.method=='PUT':
+                # FastAPI parses the complete JSON before calling the write endpoint.
+                # Check file access first; the endpoint rechecks on publication.
+                project_id=request.url.path.split('/')[3]
+                try:
+                    await run_in_threadpool(lambda: store._file_area(core_api.actor(request)['id'],project_id))
+                except core_api.CoreError as exc:
+                    return JSONResponse({'detail':exc.detail},exc.status_code)
         result=await call_next(request)
         result.headers.setdefault('X-Content-Type-Options','nosniff')
         result.headers.setdefault('Referrer-Policy','no-referrer')
@@ -177,6 +191,12 @@ def create_app(root=None,*,production=None,local_setup=None):
             if asset not in DEMO:
                 raise HTTPException(404)
             return FileResponse(WEB/asset)
+
+    @app.get('/project-covers/{art}.webp')
+    def project_cover(art:str):
+        if art not in PROJECT_COVERS:
+            raise HTTPException(404)
+        return FileResponse(WEB/'desktop'/'covers'/(art+'.webp'),media_type='image/webp')
 
     for url, asset_dir in [('/package-icons', WEB/'desktop'/'brands'), ('/ide-assets', WEB/'desktop'/'ide'/'dist')]:
         if asset_dir.is_dir():

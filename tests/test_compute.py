@@ -8,7 +8,7 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.request import ProxyHandler, Request, build_opener
 from urllib.error import HTTPError
 
@@ -16,7 +16,7 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Response
 from starlette.requests import Request as WebRequest
 
-from labcompute.compute_api import Job, Limits, router, spawn_spec, start_job, start_jupyter
+from labcompute.compute_api import Job, Limits, NotebookLimits, router, spawn_spec, start_job, start_jupyter, stop_jupyter
 from labcompute.compute_backends import ComputeUnavailable, Hub, SubmissionRejected, base_url
 from labcompute.compute_metrics import NodeMetrics, cgroup_job, merge_dcgm
 from labcompute.compute_service import Compute, SAMPLE_WINDOW
@@ -81,6 +81,61 @@ class TestCompute(unittest.TestCase):
 
     def submit(self,key=None):
         return self.compute.create(self.owner,self.id,"job",self.values,key)
+
+    def test_delete_blocks_active_training_and_both_notebook_transports(self):
+        self.core.project_deletion_guard = self.compute.project_deletion_guard
+        self.core.after_delete_projects = self.compute.clean_projects
+        def remove():
+            self.core.delete_project("alice", self.id, self.project["name"])
+        def blocked(message):
+            with self.assertRaises(HTTPException) as error:
+                remove()
+            self.assertEqual(error.exception.status_code, 409)
+            self.assertIn(message, error.exception.detail)
+            self.assertFalse(self.core.project("alice", self.id)["deleting"])
+
+        job = self.submit()
+        blocked("active training jobs")
+        self.slurm.records[job["id"]]["state"] = "COMPLETED"
+        notebook = self.compute.create(self.owner, self.id, "jupyter", Limits().launch_values())
+        blocked("Jupyter or terminal")
+        self.hub.running[("alice", self.id)] = "STOPPED"
+        self.slurm.records[notebook["id"]] = {"state":"RUNNING", "scheduler_id":"72"}
+        blocked("Jupyter or terminal")
+        self.assertFalse(any(action == "cancel" for _,action,_ in self.slurm.actions))
+        self.compute.stop_jupyter("alice", self.id)
+        process = Mock()
+        process.poll.return_value = None
+        with patch.dict(self.compute.notebooks.sessions, {self.id:{
+                "process":process, "relay":Mock(), "public":{}, "folder":self.root}}):
+            blocked("Jupyter or terminal")
+        remove()
+        self.assertEqual(self.compute.rows("WHERE project_id=?", (self.id,)), [])
+
+    def test_deletion_fences_concurrent_submission_and_environment_build(self):
+        from labcompute.assets import environment_operation
+        self.core.project_deletion_guard = self.compute.project_deletion_guard
+        self.core.after_delete_projects = self.compute.clean_projects
+        with environment_operation(self.core, self.id), self.assertRaises(HTTPException) as failure:
+            self.core.delete_project("alice", self.id, self.project["name"])
+        self.assertEqual(failure.exception.status_code, 409)
+        self.assertFalse(self.core.project("alice", self.id)["deleting"])
+        started, finish = threading.Event(), threading.Event()
+        def release(operation, owner, pid):
+            self.assertEqual((operation, owner, pid), ("release", "alice", self.id))
+            started.set()
+            self.assertTrue(finish.wait(6))
+        with patch.object(self.core, "_provision", release), ThreadPoolExecutor(1) as pool:
+            result = pool.submit(self.core.delete_project, "alice", self.id, self.project["name"])
+            try:
+                self.assertTrue(started.wait(6))
+                with self.assertRaises(CoreError) as failure:
+                    self.submit()
+                self.assertEqual(failure.exception.status_code, 404)
+            finally:
+                finish.set()
+            result.result(timeout=6)
+        self.assertFalse(self.slurm.actions)
 
     def test_job_identity_idempotency_and_recovery(self):
         self.slurm.lose_ack=True
@@ -321,6 +376,44 @@ class TestCompute(unittest.TestCase):
         self.assertEqual(self.compute.get(row["id"])["state"],"STOPPED")
         with self.assertRaises(CoreError):self.submit()
         with self.assertRaises(CoreError):self.compute.jupyter("alice",self.id)
+
+    def test_notebook_duration_is_unlimited_for_new_and_legacy_launches(self):
+        request=self.signed_in_request()
+        with patch.dict(os.environ, {"LABCOMPUTE_MAX_MINUTES":"5"}):
+            for fields in ({}, {"time_minutes":0}, {"time_minutes":60}):
+                with self.subTest(fields=fields):
+                    state=start_jupyter(self.id,NotebookLimits(**fields),request,None)
+                    row=self.compute.get(state["id"])
+                    self.assertEqual(row["time_minutes"],0)
+                    self.assertEqual(self.compute.spec(row)["time_minutes"],0)
+                    self.hub.running[("alice",self.id)]="RUNNING"
+                    self.assertEqual(self.compute.jupyter("alice",self.id)["state"],"RUNNING")
+                    stop_jupyter(self.id,request)
+                    self.assertEqual(self.compute.jupyter("alice",self.id)["state"],"STOPPED")
+            self.assertEqual(self.submit()["time_minutes"],5)
+            for minutes in (0,6):
+                with self.assertRaises(HTTPException):
+                    self.compute.create(self.owner,self.id,"job",self.values|{"time_minutes":minutes})
+
+    def test_hub_cpu_ceiling_uses_site_policy_without_portal_topology(self):
+        fields=NotebookLimits().launch_values()
+        for site,expected in [(48,48),(256,112)]:
+            with self.subTest(site=site), patch.dict(os.environ, {"LABCOMPUTE_MAX_CPUS":str(site)}):
+                self.assertEqual(self.compute.jupyter("alice",self.id)["cpu_limits"],{"logical":expected,"physical":None})
+                with self.assertRaises(HTTPException) as err:
+                    self.compute.create(self.owner,self.id,"jupyter",fields|{"cpus":expected+1})
+                self.assertEqual(err.exception.status_code,422)
+        with patch.dict(os.environ, {"LABCOMPUTE_MAX_CPUS":"128"}):
+            self.assertEqual(self.compute.create(self.owner,self.id,"job",self.values|{"cpus":128})["cpus"],128)
+            self.assertEqual(self.compute.create(self.owner,self.id,"jupyter",fields|{"cpus":112})["cpus"],112)
+
+    def test_legacy_notebook_record_can_replay_with_duration_omitted(self):
+        fields=NotebookLimits().launch_values()
+        row=self.compute.create(self.owner,self.id,"jupyter",fields,"old-client")
+        with self.compute.db() as db:
+            db.execute("UPDATE workloads SET time_minutes=30 WHERE id=?",(row["id"],))
+        replay=self.compute.create(self.owner,self.id,"jupyter",fields,"old-client")
+        self.assertEqual((replay["id"],replay["time_minutes"]),(row["id"],30))
 
     def test_hub_stop_waits_for_slurm_and_prevents_orphan(self):
         fields={k:v for k,v in self.values.items() if k not in {"script","args"}}

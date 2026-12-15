@@ -1,6 +1,5 @@
 """Merge on the Hub host after installing the root-owned labcompute_hub adapter."""
 import os
-import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 from labcompute_hub import PortalAuthenticator, PortalSlurmSpawner
@@ -26,11 +25,8 @@ c.JupyterHub.admin_access=False
 c.JupyterHub.log_level="INFO"
 c.JupyterHub.services=[
     {"name":"labcompute-portal","api_token":Path(os.environ["LABCOMPUTE_HUB_TOKEN_FILE"]).read_text().strip()},
-    {"name":"labcompute-idle-culler","command":[sys.executable,"-m","jupyterhub_idle_culler","--timeout=3600","--cull-every=60"]},
 ]
 c.JupyterHub.load_roles=[
     {"name":"labcompute-provision","services":["labcompute-portal"],
      "scopes":["admin:users","admin:servers","read:users","read:servers"]},
-    {"name":"labcompute-idle-control","services":["labcompute-idle-culler"],
-     "scopes":["list:users","read:users:activity","read:servers","delete:servers"]},
 ]

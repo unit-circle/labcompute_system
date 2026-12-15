@@ -20,13 +20,13 @@ PYRIGHT = IDE + 'node_modules/pyright/'
 SECTIONS = {
     '': '''README.md requirements.txt index.html live.html style.css themes.css editor.css jupyter.css ops.css live.css
            app.js appearance.js art.js covers.js jupyter-preview.js jupyter-state.js language.js live-admin.js
-           live-navigation.js live-assets.js live-transfers.js live-base.js live-compute.js live-editor.js live-history.js live-ide-ai.js
-           live-ide-intelligence.js live-ide.js live-performance.js live-project.js live.js model.js ops-preview.js ops-state.js
+           live-navigation.js live-explorer.js live-ai-settings.js live-assets.js live-transfers.js live-base.js live-compute.js live-editor.js live-history.js live-ide-ai.js
+           live-ide-intelligence.js live-ide.js live-performance.js live-project.js live-project-covers.js live.js model.js ops-preview.js ops-state.js
            package-import.js package-marks.js project-editor.js''',
     'labcompute/': '''__init__.py __main__.py account_names.py assets.py assets_api.py backup.py compute_api.py
            compute_backends.py compute_metrics.py compute_ood.py compute_service.py core.py core_api.py downloads.py
            environments.py file_preview.py gpu_software.py intelligence.py interpreter_probe.py local_interpreters.py
-           shared_command.py transfer_jobs.py memory_policy.py performance.py storage.py project_link.py package_index.py network.py notebook_kernel.py ssh_notebooks.py ops.py power.py preview.py project_environment.py runtimes.py server.py torch_version.py type_index.py
+           shared_command.py transfer_jobs.py memory_policy.py performance.py storage.py project_link.py package_index.py network.py notebook_cpu.py notebook_kernel.py ssh_notebooks.py ops.py power.py preview.py project_environment.py runtimes.py server.py torch_version.py type_index.py
            type_index_export.py web_assets.py''',
     'docs/': 'design.md verification.md',
     'deploy/compute/': '''README.md prepare-ssh-notebooks.sh allocation-hook compute-runtime.example.json container.def epilog jupyterhub_config.py
@@ -37,6 +37,7 @@ SECTIONS = {
     'deploy/monitoring/': 'README.md dcgm-counters.csv labcompute-storage.service labcompute-storage.timer labcompute-power.service labcompute-power.timer grafana-datasource.yml grafana-provider.yml labcompute-gpus.json prometheus.yml',
     'deploy/portal/': 'enable-owner-power.sh labcompute-power-control.py labcompute-connect.py README.md 50-labcompute-services.rules Caddyfile.example install.sh labcompute.service portal.env.example prepare-release.sh',
     'desktop/': 'README.md',
+    'desktop/covers/': 'chip-tray.webp wafer.webp vision.webp robot.webp dual-arm.webp turbine.webp optics.webp compute.webp',
     'desktop/terminal/': 'index.html app.js xterm.css xterm.js LICENSE',
     'desktop/brands/': 'SOURCES.md franka-login.jpg jupyter.svg matplotlib.ico numpy.svg opencv.png pandas.svg python.png pytorch.webp scipy.svg',
     IDE: 'package.json package-lock.json build.mjs engine.mjs',

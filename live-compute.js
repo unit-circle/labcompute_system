@@ -341,19 +341,46 @@ export async function refreshResources(c){
   })();
   refreshes.set(root,task);return task;
 }
+function notebookCpuField(capacity){
+  const logical=capacity?.logical,physical=capacity?.physical;
+  const hasLimit=Number.isSafeInteger(logical)&&logical>0;
+  let hint=hasLimit?t('可申请 1–'+logical+' 个逻辑 CPU。','Request 1–'+logical+' logical CPUs.'):
+    t('服务器尚未提供可申请的 CPU 上限。','The server has not reported a CPU limit.');
+  if(Number.isSafeInteger(physical)&&physical>0)
+    hint+=' '+t('可用物理核数为 '+physical+'。','Available physical cores: '+physical+'.');
+  const attrs='min="1" step="1" required aria-describedby="jupyter-cpu-capacity"'+(hasLimit?' max="'+logical+'"':'');
+  return field(t('逻辑 CPU 数','Logical CPUs'),input('cpus',1,'number',attrs)+
+    '<small id="jupyter-cpu-capacity" class="live-hint">'+esc(hint)+'</small>');
+}
 async function resourceFields(project,notebook=false){
-  const snapshot=await api('/compute').catch(()=>({})),devices=deviceOptions(snapshot),preference=preferredDevice(project);
+  const [snapshot,session]=await Promise.all([api('/compute').catch(()=>({})),
+    notebook?api(projectPath(project.id)+'/jupyter'):null]);
+  const devices=deviceOptions(snapshot),preference=preferredDevice(project);
   const selected=devices.some(([id])=>id===preference)?preference:'';
   if(!selected)devices.unshift(['',preferenceLabel(project)+' · '+t('请明确选择本次设备','Choose a device for this launch')]);
-  return '<div class="live-form-grid">'+field(t('CPU 核数','CPU cores'),input('cpus',1,'number','min="1" required'))+
+  return '<div class="live-form-grid">'+(notebook?notebookCpuField(session.cpu_limits):
+    field(t('CPU 核数','CPU cores'),input('cpus',1,'number','min="1" required')))+
     (notebook?field(t('内存分配','Memory allocation'),select('memory_mode',[['auto',t('智能分配','Automatic')],['manual',t('手动指定','Manual')]],'auto'))+
     field(t('内存上限（GiB）','Memory limit (GiB)'),input('memory_gib',2,'number','min="0.0625" step="0.0625" required')):field(t('内存（MiB）','Memory (MiB)'),input('memory_mb',1024,'number','min="64" required')))+
     field(t('计算设备','Compute device'),select('device',devices,selected,'required'))+
     field(t('自动分配 GPU 数量','Automatic GPU count'),input('gpu_count',1,'number','min="1" max="256" required'))+
-    field(t('时限（分钟）','Time limit (minutes)'),input('time_minutes',60,'number','min="1" required'))+'</div>';
+    (notebook?'':field(t('时限（分钟）','Time limit (minutes)'),input('time_minutes',60,'number','min="1" required')))+'</div>'+
+    (notebook?'<p class="live-hint">'+t('会话持续运行，使用完毕后请点击「停止并释放资源」。','The session stays running. Choose “Stop and release” when you finish.')+'</p>':'');
 }
 function toggleGpu(f){if(f.elements.memory_gib){const hide=val(f,'memory_mode')==='auto';f.elements.memory_gib.disabled=hide;f.elements.memory_gib.closest('label').hidden=hide}const auto=val(f,'device')==='auto';f.elements.gpu_count.disabled=!auto;f.elements.gpu_count.closest('label').hidden=!auto}
-const resourceRequest=f=>{const d=val(f,'device');return {cpus:num(f,'cpus'),...(f.elements.memory_mode?{memory_mode:val(f,'memory_mode'),...(val(f,'memory_mode')==='manual'?{memory_mb:Number(val(f,'memory_gib'))*1024}:{})}:{memory_mb:num(f,'memory_mb')}),gpus:d==='cpu'?0:d==='auto'?num(f,'gpu_count'):1,gpu_uuid:['cpu','auto'].includes(d)?null:d,time_minutes:num(f,'time_minutes')}};
+function resourceRequest(f){
+  const device=val(f,'device');
+  const limits={cpus:num(f,'cpus'),gpus:device==='cpu'?0:device==='auto'?num(f,'gpu_count'):1,
+    gpu_uuid:['cpu','auto'].includes(device)?null:device};
+  if(f.elements.memory_mode){
+    limits.memory_mode=val(f,'memory_mode');
+    if(limits.memory_mode==='manual')limits.memory_mb=Number(val(f,'memory_gib'))*1024;
+  }else{
+    limits.memory_mb=num(f,'memory_mb');
+    limits.time_minutes=num(f,'time_minutes');
+  }
+  return limits;
+}
 export async function jobsView(project,signal){
   const [{jobs,errors=[]},integrations]=await Promise.all([safeLoad(projectPath(project.id)+'/jobs',signal),api('/integrations',{signal}).catch(()=>({}))]);
   return '<div class="sectionhead"><h2>'+t('训练任务','Training jobs')+'</h2><div class="actions">'+(integrations.ondemand?external(integrations.ondemand,'Open OnDemand'):'')+btn('job-new',t('提交到队列','Submit to queue'),'',true)+'</div></div>'+errors.map(errorBox).join('')+
@@ -371,7 +398,7 @@ export async function jupyterView(project,signal,terminal=false){
     '<p>'+t('命令在服务器的 /workspace 执行。可用 pip install 安装 PyPI 包或项目里的 wheel，依赖按项目和 Python 环境保存。','Run commands in /workspace on the server. Use pip install with PyPI or local wheels. Dependencies are saved per project and Python environment.')+'</p>'+
     (s.available&&s.transport==='ssh'?btn('jupyter-terminal',t('打开项目终端','Open project terminal'),'',true)+
     (running?btn('jupyter-stop',t('结束共享会话','Stop shared session')):'')+'<p class="live-hint">'+
-    t('终端与本项目的 Jupyter 共用会话。首次打开申请 1 核、智能分配内存，有效期 30 分钟。','The terminal shares this project’s Jupyter session. A new session requests one CPU with automatic memory allocation for 30 minutes.')+'</p>':
+    t('终端与 JupyterLab 共用项目会话。首次打开申请 1 核并自动分配内存。用完后可在此结束共享会话。','The terminal shares this project’s JupyterLab session. A new session requests one CPU with automatic memory allocation. Stop the shared session here when you finish.')+'</p>':
     empty(t('当前服务器未启用隔离终端。','The project terminal is unavailable on this server.')));
   return '<div class="sectionhead"><h2>JupyterLab</h2>'+statePill(s.state)+'</div>'+
     (s.reason?'<p class="live-hint">'+esc(s.reason)+'</p>':'')+
@@ -412,7 +439,7 @@ export async function ensureProjectSession(project, signal, cpuOnly=false){
   let state=await api(url,{signal});
   if(!state.available||state.transport!=='ssh')throw Error(t('当前服务器未启用项目隔离会话。','The project isolation service is unavailable.'));
   if(state.state==='STOPPED'){
-    const limits={cpus:1,memory_mode:'auto',time_minutes:30};
+    const limits={cpus:1,memory_mode:'auto'};
     if(cpuOnly)Object.assign(limits,{gpus:0,gpu_uuid:null});
     state=await api(url,{method:'POST',signal,idempotencyKey:crypto.randomUUID(),body:limits});
   }
@@ -473,7 +500,8 @@ export async function computeAction(action,id,{project,refresh,navigate,route}){
     modal({name:t('连接项目 Notebook','Connect project notebook'),fields:
       '<p><strong>VS Code</strong> · '+t('打开 .ipynb → 选择内核 → 选择其他内核 → 现有 Jupyter 服务器。','Open an .ipynb → Select Kernel → Select Another Kernel → Existing Jupyter Server.')+'</p>'+
       '<p><strong>PyCharm</strong> · '+t('打开 .ipynb → 配置 Jupyter 服务器 → 添加外部服务器。','Open an .ipynb → Configure Jupyter Server → Add External Server.')+'</p>'+
-      '<p>'+t('在 IDE 中粘贴下面的地址。凭据限当前项目，有效期最长一小时，停止会话即失效。','Paste this address in your IDE. Access covers this project for up to one hour and ends when the session stops.')+'</p>'+
+      '<p>'+t('在 IDE 中粘贴下面的地址。停止会话后，连接地址失效。','Paste this address in your IDE. The connection ends when you stop the session.')+
+      (connection.expires_in>0?' '+t('此连接凭据的有效期为','This connection credential is valid for ')+Math.ceil(connection.expires_in/60)+t(' 分钟，到期后可重新获取。',' minutes. Request a new one when it expires.'):'')+'</p>'+
       '<label>'+t('项目连接地址','Project connection URL')+'<input type="password" readonly autocomplete="off" spellcheck="false"></label>'+
       tunnelSummary(connection)+(connection.transport==='ssh'?external(address.href,t('打开 JupyterLab','Open JupyterLab')):'')+
       '<button type="button" class="btn primary" data-copy-url>'+t('复制连接地址','Copy connection URL')+'</button><p role="status"></p>',

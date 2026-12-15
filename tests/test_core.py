@@ -5,6 +5,8 @@ import json
 import os
 import secrets
 import socket
+import stat
+import sys
 import tempfile
 import threading
 import time
@@ -41,6 +43,48 @@ class CoreTests(unittest.TestCase):
         with self.assertRaises(CoreError) as caught:
             func(*args, **kwargs)
         self.assertEqual(caught.exception.status_code, code)
+
+    def test_explorer_scope_and_revisions(self):
+        area = "personal:notebooks"
+        private = self.root / "personal"
+        folder = private / "notebooks"
+        folder.mkdir(parents=True)
+        with mock.patch.dict(os.environ, LABCOMPUTE_PERSONAL_ROOT=str(private), LABCOMPUTE_PERSONAL_FILES='0'):
+            self.denied(404, self.core.list_files, "lead", area)
+            os.environ['LABCOMPUTE_PERSONAL_FILES'] = '1'
+            for user in ('alice', 'admin-one'):
+                self.denied(403, self.core.list_files, user, area)
+                self.denied(403, self.core.write_file, user, area, "bad.py", "test")
+            for bad in ['personal:cache', 'personal:..', 'personal:models/..']:
+                self.denied(404, self.core.list_files, "lead", bad)
+            self.denied(422, self.core.list_files, "lead", area, "../other")
+            for user, root in [('lead',area),('alice',self.pid)]:
+                def items():
+                    return {i['name']:i['revision'] for i in self.core.list_files(user,root)['entries']}
+                self.core.mkdir(user,root,"demo")
+                self.core.write_file(user,root,"demo/main.py","abc")
+                self.denied(409,self.core.change_entry,user,root,'demo',items()['demo'])
+                self.core.write_file(user,root,"one.txt","a")
+                rev = items()['one.txt']
+                self.denied(409,self.core.change_entry,user,root,"one.txt",rev,'demo')
+                self.core.change_entry(user,root,"one.txt",rev,"two.txt")
+                self.assertEqual(self.core.read_file(user,root,"two.txt")["content"],"a")
+                self.denied(409,self.core.delete_file,user,root,"two.txt","stat-old")
+                self.core.delete_file(user,root,"two.txt",items()['two.txt'])
+                self.core.mkdir(user,root,"empty")
+                self.core.change_entry(user,root,"empty",items()['empty'])
+                self.assertNotIn('empty',items())
+                with self.core.upload_target(user,root,'input.csv') as out:
+                    out.write(b'1,2')
+            self.assertEqual((folder / 'input.csv').read_bytes(),b'1,2')
+            self.denied(404,self.core.list_files,'bob',self.pid)
+            self.denied(404,self.core.change_entry,'bob',self.pid,'input.csv','stat-old','x')
+            try:
+                (folder/'outside').symlink_to(self.root,target_is_directory=True)
+            except OSError:
+                return
+            self.denied(403,self.core.list_files,'lead',area,'outside')
+            self.assertNotIn('outside',[e['name'] for e in self.core.list_files('lead',area)['entries']])
 
     def test_roles_session_revocation_and_owner_uniqueness(self):
         c = self.core
@@ -142,6 +186,33 @@ class CoreTests(unittest.TestCase):
         self.denied(403, c.read_file, "alice", self.pid, "directory-link/outside")
         self.denied(403, c.write_file, "alice", self.pid, "directory-link/outside2", "x")
         self.assertFalse((self.root / "outside2").exists())
+
+    @unittest.skipUnless(sys.platform.startswith("linux") and os.geteuid() != 0, "requires unprivileged Linux")
+    def test_delete_project_with_read_only_directories(self):
+        core = self.core
+        project = core.project_dir("alice", self.pid)
+        keep = self.root / "keep"
+        keep.mkdir()
+        sentinel = keep / "dataset.bin"
+        sentinel.write_bytes(b"unchanged")
+        dataset = project / "dataset"
+        cache = dataset / "cache"
+        cache.mkdir(parents=True)
+        (cache / "run.log").write_text("fixture")
+        (dataset / "linked-dir").symlink_to(keep, target_is_directory=True)
+        os.link(sentinel, dataset / "linked-file")
+        self.addCleanup(keep.chmod, 0o700)
+        keep.chmod(0o500)
+        sentinel.chmod(0o400)
+        cache.chmod(0)
+        dataset.chmod(0o555)
+
+        core.delete_project("alice", self.pid, self.project["name"])
+        self.assertFalse(project.exists())
+        self.assertFalse((core.trash / ("project-" + self.pid)).exists())
+        self.assertEqual(sentinel.read_bytes(), b"unchanged")
+        self.assertEqual(stat.S_IMODE(keep.stat().st_mode), 0o500)
+        self.assertEqual(stat.S_IMODE(sentinel.stat().st_mode), 0o400)
 
     def test_deletion_fence_with_retry_and_cleanup(self):
         c = self.core

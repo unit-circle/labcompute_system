@@ -1,5 +1,6 @@
 import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,empty,field,input,select,val,humanBytes,modal,toast,external,canManageLab} from './live-base.js';
 import {computeAction} from './live-compute.js';
+import {builtinGallery,coverPicker,selectedCover,updateCoverPicker} from './live-project-covers.js';
 import {packageMark} from './package-marks.js';
 
 const shared=()=>t('整机公共库','Server-wide library');
@@ -226,13 +227,14 @@ export async function assetsAction(k,id,ctx,privateProjectId){
   }
   if(k==='project-cover'){
     const {images}=await api('/gallery',{query:{project_id:project.id}});
-    const choices=[['',t('项目默认封面','Default project cover')],...images.map(i=>[i.id,i.label]),['__upload',t('上传自己的图片','Upload a custom image')]];
-    const toggle=f=>{const local=val(f,'image_id')==='__upload';f.querySelector('[data-custom]').hidden=!local;f.elements.custom.disabled=!local};
-    modal({name:t('更换项目封面','Change project cover'),fields:field(t('项目封面','Cover'),select('image_id',choices,project.cover?.image_id??''))+'<div data-custom>'+field(t('图片文件','Image file'),uploadField('custom','image/jpeg,image/png,image/webp'))+'</div>',
-      init:(_d,f)=>toggle(f),onChange:toggle,onSave:async f=>{
-        let imageId=val(f,'image_id');
-        if(imageId==='__upload'){const file=f.elements.custom.files[0];const item=await api('/gallery/upload',{method:'POST',query:{scope:'project',project_id:project.id,filename:file.name,label:file.name},raw:file});imageId=(item.image??item).id;if(!imageId)throw Error(t('服务器未返回图片编号。','The image ID was not returned.'))}
-        await api(projectPath(project.id),{method:'PATCH',body:{cover:imageId?{image_id:imageId}:null}});await refresh()}});
+    modal({name:t('更换项目封面','Change project cover'),fields:coverPicker(project,images),onChange:updateCoverPicker,onSave:async f=>{
+      let choice=val(f,'cover');
+      if(choice==='__upload'){
+        const file=f.elements.custom.files[0],item=await api('/gallery/upload',{method:'POST',query:{scope:'project',project_id:project.id,filename:file.name,label:file.name},raw:file});
+        choice=(item.image??item).id;
+        if(!choice)throw Error(t('服务器未返回图片编号。','The image ID was not returned.'));
+      }
+      await api(projectPath(project.id),{method:'PATCH',body:{cover:selectedCover(choice)}});await refresh()}});
   }
 }
 export async function galleryView(ctx){
@@ -240,6 +242,8 @@ export async function galleryView(ctx){
   const images=(response.images??[]).filter(item=>target||item.scope==='shared');
   return title(t('图片库','Image library'),t('为项目选择公共图片或保存自己的封面。','Choose a shared image or store a private project cover.'),canManageLab(user)||projects.length?btn('gallery-upload',canManageLab(user)?t('添加图片','Add image'):t('添加项目封面','Add project cover'),'',true):'')+
     '<div class="live-filters">'+field(t('查看范围','Show images for'),select('gallery-target',[['',t('公共图库','Shared gallery')],...projects.map(p=>[p.id,p.name])],target,'data-change="gallery-target"'))+'</div>'+
+    (target?'':'<h2 class="gallery-section-title">'+t('内置封面','Built-in covers')+'</h2><div class="live-tiles">'+builtinGallery()+'</div>')+
+    (!target&&images.length?'<h2 class="gallery-section-title">'+t('已上传的图片','Uploaded images')+'</h2>':'')+
     (images?.length?'<div class="live-tiles">'+images.map(i=>'<article class="live-card cover-tile"><img loading="lazy" alt="" src="'+esc(imageUrl(i))+'"><div><h3>'+esc(i.label)+'</h3><p>'+esc(i.scope==='shared'?t('公共图片','Shared image'):privateScope())+'</p>'+
-      ((i.scope==='shared'?canManageLab(user):projects.some(p=>p.id===i.project_id))?'<div class="actions">'+btn('gallery-edit',t('重命名','Rename'),i.id)+btn('gallery-remove',t('移除','Remove'),i.id)+'</div>':'')+'</div></article>').join('')+'</div>':empty(t('这个范围内还没有图片。','There are no images in this scope.')));
+      ((i.scope==='shared'?canManageLab(user):projects.some(p=>p.id===i.project_id))?'<div class="actions">'+btn('gallery-edit',t('重命名','Rename'),i.id)+btn('gallery-remove',t('移除','Remove'),i.id)+'</div>':'')+'</div></article>').join('')+'</div>':target?empty(t('这个范围内还没有图片。','There are no images in this scope.')):'');
 }

@@ -104,6 +104,23 @@ async function checkLegacyProtocol(page,base){
   }
 }
 
+async function checkPreviewSession(page,base){
+  await page.goto(base+'/preview/');
+  async function open(){
+    await page.locator('[data-act=project]').first().click();
+    await page.locator('[role=tab][data-id=jupyter]').click();
+  }
+  await open();
+  await page.locator('#jupyter-resource').selectOption('cpu');
+  await page.locator('[data-act=jupyter-start]').click();
+  await page.locator('[data-act=jupyter-stop]').waitFor();
+  assert.equal(await page.locator('[data-act=jupyter-renew]').count(),0);
+  await page.clock.setFixedTime(new Date(Date.now()+48*3600*1000));
+  await page.reload();await open();
+  await page.locator('[data-act=jupyter-stop]').click();
+  await page.locator('[data-act=jupyter-start]').waitFor();
+}
+
 async function exercise(browser,base){
   const context=await browser.newContext();
   try{
@@ -157,10 +174,16 @@ async function exercise(browser,base){
       if(route.request().method()==='POST')launches.push(route.request().postDataJSON());
       return route.fulfill({json:{jobs:[],errors:[]}});
     });
+    let sessionState='STOPPED',transport='ssh',cpuLimits={physical:56,logical:112};
     await page.route(projectUrl+'/jupyter',route=>{
-      if(route.request().method()==='POST')launches.push(route.request().postDataJSON());
-      return route.fulfill({json:{state:'STOPPED',available:true}});
+      if(route.request().method()==='POST'){
+        launches.push(route.request().postDataJSON());
+        sessionState='RUNNING';
+      }
+      if(route.request().method()==='DELETE')sessionState='STOPPED';
+      return route.fulfill({json:{state:sessionState,available:true,transport,cpu_limits:cpuLimits}});
     });
+    await page.route(projectUrl+'/jupyter/ide',route=>route.fulfill({json:{url:base,token:'fixture'}}));
     async function open(tab){
       await page.goto(base+'/#project?id='+encodeURIComponent(id)+'&tab='+tab);
       await page.reload();
@@ -168,16 +191,53 @@ async function exercise(browser,base){
       return dialog.locator('[name=device]');
     }
     const cancel=()=>dialog.locator('[data-dialog-close]').click();
+    async function stopSession(){
+      await page.locator('[data-action=jupyter-stop]').click();
+      await submit();await dialog.waitFor({state:'hidden'});
+      assert.equal(sessionState,'STOPPED');
+    }
     cards=[{uuid:b,index:0,name:'GPU B'},{uuid:a,index:1,name:'GPU A'},{uuid:'GPU-unbound',index:2,name:'Unbound GPU'}];
     picker=await open('jobs');
     assert.equal(await picker.locator('option[value="GPU-unbound"]').count(),0);
     assert.equal(await picker.inputValue(),a);
     await dialog.locator('[name=script]').fill('train.py');
+    const cpus=dialog.locator('[name=cpus]');
+    assert.equal(await cpus.getAttribute('max'),null);
+    assert.equal(await dialog.locator('[name=time_minutes]').inputValue(),'60');
+    await dialog.locator('[name=time_minutes]').fill('135');
     await submit();await dialog.waitFor({state:'hidden'});
     assert.equal(launches.at(-1).gpu_uuid,a);
+    assert.equal(launches.at(-1).time_minutes,135);
     picker=await open('jupyter');assert.equal(await picker.inputValue(),a);
+    assert.equal(await cpus.getAttribute('min'),'1');
+    assert.equal(await cpus.getAttribute('max'),'112');
+    assert.equal(await cpus.inputValue(),'1');
+    await dialog.getByText('逻辑 CPU 数',{exact:true}).waitFor();
+    assert.match(await dialog.locator('#jupyter-cpu-capacity').textContent(),/1–112.*56/);
+    const beforeInvalid=launches.length;
+    for(const [input,issue] of [['113','rangeOverflow'],['0','rangeUnderflow'],['1.5','stepMismatch']]){
+      await cpus.fill(input);
+      assert.equal(await cpus.evaluate((el,key)=>el.validity[key],issue),true);
+      await submit();
+      assert.equal(await dialog.isVisible(),true);
+      assert.equal(launches.length,beforeInvalid);
+    }
+    await cpus.fill('112');
+    assert.equal(await dialog.locator('[name=time_minutes]').count(),0);
+    await dialog.getByText(/停止并释放资源/).waitFor();
     await submit();await dialog.waitFor({state:'hidden'});
     assert.equal(launches.at(-1).gpu_uuid,a);
+    assert.equal(launches.at(-1).cpus,112);
+    assert.ok(!('time_minutes' in launches.at(-1)));
+    await stopSession();
+
+    await page.goto(base+'/#project?id='+encodeURIComponent(id)+'&tab=terminal');
+    await page.locator('[data-action=jupyter-terminal]').click();
+    await page.locator('dialog[open] a[href*="/static/terminal/"]').waitFor();
+    assert.deepEqual(launches.at(-1),{cpus:1,memory_mode:'auto',gpus:0,gpu_uuid:null});
+    await page.locator('dialog[open] [data-dialog-close]').click();
+    await page.reload();
+    await stopSession();
 
     choices=[b];cards=[{uuid:b,index:null,name:'Telemetry-only index'}];
     picker=await open('jobs');assert.equal(await picker.inputValue(),'');
@@ -186,17 +246,25 @@ async function exercise(browser,base){
     await submit();await dialog.waitFor({state:'hidden'});
     assert.equal(launches.at(-1).gpus,0);assert.equal(launches.at(-1).gpu_uuid,null);
     preferred='cpu';
-    picker=await open('jupyter');assert.equal(await picker.inputValue(),'cpu');await cancel();
+    transport='hub';cpuLimits={physical:null,logical:24};
+    picker=await open('jupyter');assert.equal(await picker.inputValue(),'cpu');
+    assert.equal(await cpus.getAttribute('max'),'24');
+    assert.doesNotMatch(await dialog.locator('#jupyter-cpu-capacity').textContent(),/物理核/);
+    await cancel();
     preferred='legacy';legacy=0;
+    cpuLimits=undefined;
     picker=await open('jupyter');assert.equal(await picker.inputValue(),'');
+    assert.equal(await cpus.getAttribute('max'),null);
+    assert.match(await dialog.locator('#jupyter-cpu-capacity').textContent(),/尚未提供/);
     assert.ok((await picker.locator('option:checked').textContent()).includes('0'));
     await picker.selectOption(b);await submit();await dialog.waitFor({state:'hidden'});
     assert.equal(launches.at(-1).gpu_uuid,b);
     await page.unroute(base+'/api/compute');
     await checkLegacyProtocol(page,base);
+    await checkPreviewSession(page,base);
     assert.deepEqual(errors,[]);
   }finally{await context.close()}
 }
 
-withPortalBrowser(exercise).then(()=>console.log('PASS real and offline GPU preferences, legacy index-zero writes, and bound GPU launches across reindexing.'))
+withPortalBrowser(exercise).then(()=>console.log('PASS GPU preferences, batch time limits, manual-stop Jupyter sessions, and terminal launches.'))
   .catch(e=>{console.error(e.stack);process.exitCode=1});

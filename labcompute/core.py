@@ -1,8 +1,10 @@
 """Server-owned accounts, projects, sessions, and project filesystem access."""
 from __future__ import annotations
 
+import codecs
 import hashlib
 import hmac
+import itertools
 import json
 import os
 import re
@@ -14,7 +16,7 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from functools import wraps
 from pathlib import Path
 from typing import Callable, Iterator
@@ -22,6 +24,7 @@ from typing import Callable, Iterator
 from starlette.exceptions import HTTPException
 
 from .account_names import DEVICE_NAME, valid_account_name
+from .web_assets import is_builtin_cover
 from .runtimes import RuntimeConfigError, UnknownRuntime, public_runtimes, resolve_runtime
 
 
@@ -30,7 +33,7 @@ class CoreError(HTTPException):
 
 
 SESSION_TTL = 12 * 3600
-TEXT_LIMIT = 4 * 1024 * 1024
+CONTROL_BYTES = re.compile(rb'[\x00-\x08\x0b\x0e-\x1f\x7f]')
 INVALID_PART = re.compile(r'[<>:"\\|?*\x00-\x1f\x7f]')
 PROJECT_KIND = {"robot", "turbine", "chips", "general"}
 POSIX_FD = os.name == "posix" and os.open in os.supports_dir_fd
@@ -101,6 +104,24 @@ def _fingerprint(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _text_payload(stream, prefix=b"", *, reject_controls=False):
+    decoder = codecs.getincrementaldecoder("utf-8")()
+    digest = hashlib.sha256()
+    chunks = []
+    size = 0
+    try:
+        for block in itertools.chain((prefix,), iter(lambda: stream.read(256 * 1024), b"")):
+            if reject_controls and CONTROL_BYTES.search(block):
+                raise CoreError(415, "Use Download for binary files")
+            chunks.append(decoder.decode(block))
+            digest.update(block)
+            size += len(block)
+        chunks.append(decoder.decode(b"", final=True))
+    except UnicodeDecodeError:
+        raise CoreError(415, "Use Download for binary files") from None
+    return {"content": "".join(chunks), "etag": digest.hexdigest(), "size": size}
+
+
 def _account_operation(method):
     """Separate lock DB lets stop/purge hooks read and write the workspace DB."""
     @wraps(method)
@@ -116,7 +137,45 @@ def _account_operation(method):
     return locked
 
 
+def _check_project_mounts(*paths: Path):
+    if sys.platform.startswith("linux"):
+        # ismount() alone misses bind mounts containing another project's data.
+        for line in Path("/proc/self/mountinfo").read_bytes().splitlines():
+            raw = os.fsdecode(line.split()[4])
+            mount = Path(re.sub(r"\\([0-7]{3})", lambda match: chr(int(match[1], 8)), raw))
+            if any(mount.is_relative_to(path) for path in paths):
+                raise CoreError(409, "Unmount the filesystem inside the project directory before retrying deletion.")
+
+
+def _unlock_staged_directories(path: Path):
+    # O_PATH pins an unreadable Linux directory without following a link. Only
+    # change our own directories; a file may have a hard link in another project.
+    path_only = getattr(os, "O_PATH", 0) if sys.platform.startswith("linux") else 0
+
+    def unlock(name, parent=None):
+        try:
+            fd = os.open(name, path_only | DIRECTORY | NOFOLLOW, dir_fd=parent)
+        except NotADirectoryError:
+            return  # fwalk can list a symlink pointing at a directory.
+        try:
+            info = os.fstat(fd)
+            if info.st_uid == os.geteuid() and info.st_mode & 0o700 != 0o700:
+                mode = stat.S_IMODE(info.st_mode) | 0o700
+                if path_only:
+                    os.chmod(f"/proc/self/fd/{fd}", mode)
+                else:
+                    os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+
+    unlock(path)
+    for _, directories, _, parent in os.fwalk(path, follow_symlinks=False):
+        for name in directories:
+            unlock(name, parent)
+
+
 def _purge_staged(path: Path):
+    _check_project_mounts(path)
     # The API alone owns trash; Windows may still mark a project artifact read-only.
     def handle_error(operation, raw, exc):
         item = Path(raw)
@@ -126,7 +185,14 @@ def _purge_staged(path: Path):
             raise exc[1]
         item.chmod(stat.S_IREAD | stat.S_IWRITE)
         operation(raw)
-    shutil.rmtree(path,onerror=handle_error)
+    try:
+        shutil.rmtree(path,onerror=handle_error)
+    except PermissionError:
+        if not POSIX_FD:
+            raise
+        _check_project_mounts(path)
+        _unlock_staged_directories(path)
+        shutil.rmtree(path)
 
 
 @contextmanager
@@ -196,14 +262,12 @@ class _At:
             os.close(fd)
             raise
 
-    def bytes(self, name: str) -> bytes:
+    def fingerprint(self, name: str) -> str:
         with self.open_read(name) as stream:
-            if os.fstat(stream.fileno()).st_size > TEXT_LIMIT:
-                raise CoreError(413, "File exceeds the text editor limit")
-            raw = stream.read(TEXT_LIMIT + 1)
-            if len(raw) > TEXT_LIMIT:
-                raise CoreError(413, "File exceeds the text editor limit")
-            return raw
+            digest = hashlib.sha256()
+            for block in iter(lambda: stream.read(256 * 1024), b""):
+                digest.update(block)
+            return digest.hexdigest()
 
     def names(self) -> list[str]:
         return os.listdir(self.fd if self.fd is not None else self.path)
@@ -259,12 +323,15 @@ CREATE TABLE IF NOT EXISTS audit_core (
 """
 
 
+PERSONAL_AREAS = ("projects", "notebooks", "datasets", "models", "runs")
+
+
 class Core:
     def __init__(self, root: Path, *, fs_helper: str | None = None):
         self.root = Path(root).resolve()
-        self.upload_limit = int(os.getenv("LABCOMPUTE_UPLOAD_LIMIT", str(4 * 1024**3)))
-        if self.upload_limit <= 0:
-            raise RuntimeError("LABCOMPUTE_UPLOAD_LIMIT must be positive")
+        self.upload_limit = int(os.getenv("LABCOMPUTE_UPLOAD_LIMIT", "0"))
+        if self.upload_limit < 0:
+            raise RuntimeError("LABCOMPUTE_UPLOAD_LIMIT must be zero or positive")
         self.fs_helper = fs_helper if fs_helper is not None else os.environ.get("LABCOMPUTE_FS_HELPER")
         if self.fs_helper and (not sys.platform.startswith("linux") or not Path(self.fs_helper).is_absolute()):
             raise RuntimeError("LABCOMPUTE_FS_HELPER requires Linux and an absolute executable path")
@@ -277,6 +344,7 @@ class Core:
                 if info.st_uid != 0 or info.st_mode & 0o022 or _special(info):
                     raise RuntimeError("Filesystem helper and its parents must be root-owned and protected")
         self.before_disable: Callable[[str], None] | None = None
+        self.project_deletion_guard = None
         self.after_delete_projects: Callable[[list[str]], None] | None = None
         self.validate_cover: Callable[[str, str, dict], None] | None = None
         self.validate_env: Callable[[str, str, dict], None] | None = None
@@ -543,6 +611,10 @@ class Core:
             paths = [(self.homes / target, self.trash / ("account-" + target))]
             for project in projects:
                 self._provision("release", target, project)
+                # A prior single-project deletion may already have staged its files.
+                staged_project = self.trash / ("project-" + project)
+                if staged_project.exists():
+                    _purge_staged(staged_project)
                 paths.append((self.libraries / project, self.trash / ("env-" + project)))
             for source, staged in paths:
                 if source.exists():
@@ -576,7 +648,7 @@ class Core:
         if cover is not None:
             if self.validate_cover:
                 self.validate_cover(owner, project, cover)
-            elif set(cover) != {"art"} or not isinstance(cover["art"], str) or cover["art"] not in PROJECT_KIND:
+            elif not is_builtin_cover(cover):
                 raise CoreError(422, "Invalid project cover")
         if self.validate_env:
             self.validate_env(owner, project, env)
@@ -586,14 +658,15 @@ class Core:
                 "runtime_id": row["runtime_id"], "runtime_fingerprint": row["runtime_fingerprint"], "runtime_python": row["runtime_python"], "cuda_toolkit":row["cuda_toolkit"],
                 "gpu": row["gpu"], "env": json.loads(row["env"]), "cover": json.loads(row["cover"]) if row["cover"] else None,
                 "preferred_device": row["preferred_device"] or ("legacy" if row["gpu"] is not None else "cpu"),
-                "created": row["created"], "updated": row["updated"],
+                "created": row["created"], "updated": row["updated"], "deleting": row["ready"] == -1,
                 "path": str(self.homes / row["owner"] / row["id"]),
                 "display_path": str(self.display_homes / row["owner"] / row["id"]),
                 "runtime_user": self.runtime_user(row["id"]) if self.fs_helper else None}
 
-    def _project(self, db, actor, project_id):
+    def _project(self, db, actor, project_id, *, include_deleting=False):
         self._user(db, actor)
-        row = db.execute("SELECT * FROM projects WHERE owner=? AND id=? AND ready=1", (actor, project_id)).fetchone()
+        row = db.execute("SELECT * FROM projects WHERE owner=? AND id=? AND ready IN (1,?)",
+                         (actor, project_id, -1 if include_deleting else 1)).fetchone()
         if not row:
             raise CoreError(404, "Project not found")
         return self._as_project(row)
@@ -603,7 +676,8 @@ class Core:
             return self._project(db, actor_id, project_id)
 
     def project_view(self, actor_id, project_id):
-        project = self.project(actor_id, project_id)
+        with closing(self.connect()) as db:
+            project = self._project(db, actor_id, project_id, include_deleting=True)
         try:
             runtime = resolve_runtime(project["runtime_id"], production=True if self.fs_helper else None)
         except UnknownRuntime:
@@ -627,8 +701,48 @@ class Core:
     def projects(self, actor_id):
         with closing(self.connect()) as db:
             self._user(db, actor_id)
-            rows = db.execute("SELECT * FROM projects WHERE owner=? AND ready=1 ORDER BY name,id", (actor_id,))
+            rows = db.execute("SELECT * FROM projects WHERE owner=? AND ready IN (1,-1) ORDER BY name,id", (actor_id,))
             return [self._as_project(row) for row in rows]
+
+    @_account_operation
+    def delete_project(self, actor_id, project_id, confirm):
+        def confirmed(db):
+            project = self._project(db, actor_id, project_id, include_deleting=True)
+            if project["name"] != confirm:
+                raise CoreError(422, "Enter the project name to confirm deletion.")
+            return project
+
+        with closing(self.connect()) as db:
+            project = confirmed(db)
+        if not project["deleting"]:
+            guard = self.project_deletion_guard
+            with guard(actor_id, project_id) if guard else nullcontext():
+                _check_project_mounts(self.homes / actor_id / project_id, self.libraries / project_id)
+                with self.transaction() as db:
+                    confirmed(db)  # A rename may have completed during workload checks.
+                    db.execute("UPDATE projects SET ready=-1 WHERE id=?", (project_id,))
+
+        # Keep the durable marker until every cleanup has succeeded. All paths and
+        # service calls are repeatable after an interrupted request or restart.
+        try:
+            if self.after_delete_projects:
+                self.after_delete_projects([project_id])
+            self._provision("release", actor_id, project_id)
+            directories = ((self.homes, [actor_id], "project-"), (self.libraries, [], "env-"))
+            for root, parents, prefix in directories:
+                staged = self.trash / (prefix + project_id)
+                with _folder(root, parents) as parent:
+                    if parent.exists(project_id):
+                        if _special(parent.stat(project_id)) or staged.exists():
+                            raise OSError("Unexpected project directory")
+                        os.replace(parent.arg(project_id), staged, src_dir_fd=parent.fd)
+                if staged.exists():
+                    _purge_staged(staged)
+            with self.transaction() as db:
+                db.execute("DELETE FROM projects WHERE id=? AND owner=? AND ready=-1", (project_id, actor_id))
+                self._audit(db, actor_id, "project.delete", project_id)
+        except Exception as error:
+            raise CoreError(503, "Project cleanup is pending. Retry deletion.") from error
 
     def runtimes(self, actor_id):
         self.user(actor_id)
@@ -706,11 +820,66 @@ class Core:
                 raise CoreError(409, "Project name already exists") from None
             return self._project(db, actor_id, project_id)
 
+    def _file_area(self, actor_id, project_id, db=None):
+        """Resolve file operations separately from compute/project identities."""
+        if db is None:
+            with closing(self.connect()) as conn:
+                return self._file_area(actor_id, project_id, conn)
+        if project_id.startswith("personal:"):
+            area = project_id[len("personal:"):]
+            if self._user(db, actor_id)["role"] != "owner":
+                raise CoreError(403, "Owner access required")
+            root = Path(os.getenv("LABCOMPUTE_PERSONAL_ROOT", ""))
+            if (os.getenv("LABCOMPUTE_PERSONAL_FILES") != "1" or not root.is_absolute()
+                    or root == Path(root.anchor) or area not in PERSONAL_AREAS):
+                raise CoreError(404, "Personal folder unavailable")
+            return root, [area], False
+        self._project(db, actor_id, project_id)
+        return self.homes, [actor_id, project_id], bool(self.fs_helper)
+
+    def change_entry(self, actor_id, project_id, path, revision, new_name=None):
+        """Same-folder rename without replacement, or removal of an empty directory."""
+        parts = split_path(path)
+        if new_name is not None and len(split_path(new_name)) != 1:
+            raise CoreError(422, "Invalid file name")
+        with self.transaction() as db:
+            root, prefix, _ = self._file_area(actor_id, project_id, db)
+            with _folder(root, [*prefix, *parts[:-1]]) as parent:
+                name = parts[-1]
+                info = parent.stat(name)
+                directory = stat.S_ISDIR(info.st_mode)
+                if _special(info) or not (directory or (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)):
+                    raise CoreError(403, "File or folder unavailable")
+                if file_revision(info) != revision:
+                    raise CoreError(409, "Entry changed; refresh before continuing")
+                if new_name is None:
+                    if not directory:
+                        raise CoreError(422, "Expected a folder")
+                    try:
+                        os.rmdir(parent.arg(name), dir_fd=parent.fd)
+                    except OSError as exc:
+                        import errno
+                        if exc.errno in (errno.ENOTEMPTY, errno.EEXIST):
+                            raise CoreError(409, "Folder is not empty") from None
+                        raise
+                elif os.name == 'nt':
+                    os.rename(parent.arg(name), parent.arg(new_name))
+                elif parent.fd is not None and sys.platform == 'linux':
+                    import ctypes
+                    rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+                    if rename is None:
+                        raise CoreError(501, "Safe rename unavailable")
+                    if rename(parent.fd, os.fsencode(name), parent.fd, os.fsencode(new_name), 1):
+                        err = ctypes.get_errno()
+                        raise OSError(err, os.strerror(err))
+                else:
+                    raise CoreError(501, "Safe rename unavailable")
+
     def list_files(self, actor_id, project_id, path=""):
         parts = split_path(path, allow_root=True)
-        self.project(actor_id, project_id)
+        root, prefix, _ = self._file_area(actor_id, project_id)
         entries = []
-        with _folder(self.homes, [actor_id, project_id, *parts]) as folder:
+        with _folder(root, [*prefix, *parts]) as folder:
             for name in folder.names():
                 try:
                     split_path(name)
@@ -726,35 +895,28 @@ class Core:
                 else:
                     continue
                 entries.append({"name": name, "kind": kind, "size": info.st_size if kind == "file" else None,
-                                "mtime": info.st_mtime})
+                                "mtime": info.st_mtime, "revision": file_revision(info)})
         return {"path": path, "entries": sorted(entries, key=lambda e: (e["kind"] == "file", e["name"].casefold()))}
 
     def mkdir(self, actor_id, project_id, path):
         parts = split_path(path)
         with self.transaction() as db:
-            self._project(db, actor_id, project_id)
-            with _folder(self.homes, [actor_id, project_id, *parts[:-1]]) as parent:
+            root, prefix, shared = self._file_area(actor_id, project_id, db)
+            with _folder(root, [*prefix, *parts[:-1]]) as parent:
                 # Linux inherits the project GID and setgid bit during mkdir. A subsequent
                 # chmod by the portal (which is outside the project group) would clear setgid.
-                os.mkdir(parent.arg(parts[-1]), mode=0o2770 if self.fs_helper else 0o700, dir_fd=parent.fd)
+                os.mkdir(parent.arg(parts[-1]), mode=0o2770 if shared else 0o700, dir_fd=parent.fd)
         return {"path": path, "kind": "folder"}
 
     def open_download(self, actor_id, project_id, path):
         parts = split_path(path)
-        self.project(actor_id, project_id)
-        with _folder(self.homes, [actor_id, project_id, *parts[:-1]]) as parent:
+        root, prefix, _ = self._file_area(actor_id, project_id)
+        with _folder(root, [*prefix, *parts[:-1]]) as parent:
             return parent.open_read(parts[-1])
 
     def read_file(self, actor_id, project_id, path):
-        parts = split_path(path)
-        self.project(actor_id, project_id)
-        with _folder(self.homes, [actor_id, project_id, *parts[:-1]]) as parent:
-            raw = parent.bytes(parts[-1])
-        try:
-            content = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            raise CoreError(415, "Use Download for binary files") from None
-        return {"path": path, "content": content, "etag": _fingerprint(raw)}
+        with self.open_download(actor_id, project_id, path) as stream:
+            return {"path": path, **_text_payload(stream)}
 
     def write_file(self, actor_id, project_id, path, content, etag=None, new_path=None):
         parts, dest = split_path(path), split_path(new_path or path)
@@ -763,20 +925,18 @@ class Core:
         if not isinstance(content, str):
             raise CoreError(422, "UTF-8 text required")
         raw = _utf8(content)
-        if len(raw) > TEXT_LIMIT:
-            raise CoreError(413, "File exceeds the text editor limit")
         with self.transaction() as db:
-            self._project(db, actor_id, project_id)
-            with _folder(self.homes, [actor_id, project_id, *parts[:-1]]) as parent:
+            root, prefix, shared = self._file_area(actor_id, project_id, db)
+            with _folder(root, [*prefix, *parts[:-1]]) as parent:
                 name, final = parts[-1], dest[-1]
                 exists = parent.exists(name)
                 if etag is None and exists:
                     raise CoreError(409, "File already exists")
-                if etag is not None and (not exists or _fingerprint(parent.bytes(name)) != etag):
+                if etag is not None and (not exists or parent.fingerprint(name) != etag):
                     raise CoreError(409, "File was changed; reopen before saving")
                 if final != name and parent.exists(final):
                     raise CoreError(409, "Destination already exists")
-                parent.write(final, raw, create=not exists or final != name, shared_gid=bool(self.fs_helper))
+                parent.write(final, raw, create=not exists or final != name, shared_gid=shared)
                 if final != name and exists:
                     os.unlink(parent.arg(name), dir_fd=parent.fd)
         return {"path": new_path or path, "etag": _fingerprint(raw), "size": len(raw)}
@@ -784,8 +944,8 @@ class Core:
     @contextmanager
     def upload_target(self, actor_id, project_id, path):
         parts = split_path(path)
-        self.project(actor_id, project_id)
-        with _folder(self.homes, [actor_id, project_id, *parts[:-1]]) as parent:
+        root, prefix, shared = self._file_area(actor_id, project_id)
+        with _folder(root, [*prefix, *parts[:-1]]) as parent:
             name, temporary = parts[-1], ".lc-write-" + secrets.token_hex(16)
             if parent.exists(name):
                 raise CoreError(409, "File already exists")
@@ -797,12 +957,12 @@ class Core:
                     yield out
                     out.flush()
                     os.fsync(out.fileno())
-                    if self.fs_helper:
+                    if shared:
                         os.fchmod(out.fileno(), 0o660)
                     if not os.path.samestat(os.fstat(out.fileno()), parent.stat(temporary)):
                         raise CoreError(409, "Upload destination changed")
                 with self.transaction() as db:
-                    self._project(db, actor_id, project_id)
+                    self._file_area(actor_id, project_id, db)
                     os.link(tmp, parent.arg(name), src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
                     if parent.fd is not None:
                         os.fsync(parent.fd)
@@ -815,13 +975,13 @@ class Core:
     def delete_file(self, actor_id, project_id, path, etag):
         parts = split_path(path)
         with self.transaction() as db:
-            self._project(db, actor_id, project_id)
-            with _folder(self.homes, [actor_id, project_id, *parts[:-1]]) as parent:
+            root, prefix, _ = self._file_area(actor_id, project_id, db)
+            with _folder(root, [*prefix, *parts[:-1]]) as parent:
                 if etag.startswith('stat-'):
                     with parent.open_read(parts[-1]) as stream:
                         actual = file_revision(os.fstat(stream.fileno()))
                 else:
-                    actual = _fingerprint(parent.bytes(parts[-1]))
+                    actual = parent.fingerprint(parts[-1])
                 if actual != etag:
                     raise CoreError(409, "File was changed; reopen before deleting")
                 os.unlink(parent.arg(parts[-1]), dir_fd=parent.fd)

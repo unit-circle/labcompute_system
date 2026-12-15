@@ -15,6 +15,7 @@ from pathlib import Path
 from fastapi import HTTPException
 
 from .environments import build_environment, distribution
+from .web_assets import is_builtin_cover
 from .runtimes import RuntimeConfigError, UnknownRuntime, resolve_runtime
 
 SCHEMA = """
@@ -346,7 +347,7 @@ def validate_env(core,uid,project,env):
 
 
 def validate_cover(core,uid,project,cover):
-    if cover is None:
+    if cover is None or is_builtin_cover(cover):
         return
     if not isinstance(cover,dict) or set(cover)!={'image_id'}:
         raise HTTPException(422,'Select a gallery image or upload a project cover.')

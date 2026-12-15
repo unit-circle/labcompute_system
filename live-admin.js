@@ -4,15 +4,67 @@ import {api,endpoint,t,esc,title,btn,empty,field,input,select,val,humanBytes,loc
 const canManage=(actor,row)=>actor.id!==row.id&&(actor.role==='owner'&&row.role!=='owner'||actor.role==='admin'&&row.role==='member');
 export async function accountsView({user,signal}){
   const {accounts}=await api('/accounts',{signal});
-  return title(t('账号管理','Accounts'),t('管理成员的身份、状态和账号目录。','Manage lab membership, account folders and access.'),btn('account-new',t('创建成员账号','Create member'),'',true))+
-    '<label class="filterbox"><input data-filter="accounts" type="search" placeholder="'+t('搜索账号或姓名','Search account or name')+'"></label><div class="live-list" id="accounts-list">'+accounts.map(row=>{
+  const enabled=accounts.filter(row=>row.enabled).length;
+  return title(t('账号与角色','Accounts & roles'),t('共 '+accounts.length+' 个账号 · '+enabled+' 个启用 · '+(accounts.length-enabled)+' 个停用',accounts.length+' accounts · '+enabled+' enabled · '+(accounts.length-enabled)+' disabled'),btn('account-new',t('创建成员账号','Create member'),'',true))+
+    '<div class="roster-tools"><label class="filterbox"><input data-filter="accounts" type="search" placeholder="'+t('搜索账号或姓名','Search account or name')+'" aria-label="'+t('搜索账号','Find account')+'"></label>'+
+    '<select data-roster aria-label="'+t('筛选账号','Filter accounts')+'"><option value="">'+t('全部账号','All accounts')+'</option><option value="member">'+roleName('member')+'</option><option value="admin">'+roleName('admin')+'</option><option value="disabled">'+t('已停用','Disabled')+'</option></select>'+
+    (user.role==='owner'?'<a href="#invitation">'+t('成员接入','Member access')+' →</a>':'')+'</div><div class="live-list" id="accounts-list">'+accounts.map(row=>{
       const manage=canManage(user,row);
-      return '<article class="live-row" data-search="'+esc((row.id+' '+row.label).toLowerCase())+'"><span class="live-avatar">'+esc(row.id.slice(0,2).toUpperCase())+'</span><div class="row-major"><strong>'+esc(row.label||row.id)+'</strong><small>'+esc(row.id)+'</small></div><span class="live-pill">'+roleName(row.role)+'</span><span class="live-pill '+(row.enabled?'good':'')+'">'+(row.enabled?t('启用','Enabled'):t('停用','Disabled'))+'</span><div class="actions">'+
+      return '<article class="live-row" data-roster-role="'+esc(row.role)+'" data-disabled="'+(!row.enabled)+'" data-search="'+esc((row.id+' '+row.label).toLowerCase())+'"><span class="live-avatar">'+esc(row.id.slice(0,2).toUpperCase())+'</span><div class="row-major"><strong>'+esc(row.label||row.id)+'</strong><small>'+esc(row.id)+'</small></div><span class="live-pill">'+roleName(row.role)+'</span><span class="live-pill '+(row.enabled?'good':'')+'">'+(row.enabled?t('启用','Enabled'):t('停用','Disabled'))+'</span><div class="actions">'+
         (manage?((user.role==='owner'?btn('account-role',row.role==='admin'?t('撤销管理员','Revoke admin'):t('设为管理员','Make admin'),row.id,'','data-role="'+(row.role==='admin'?'member':'admin')+'"'):'')+
           btn('account-state',row.enabled?t('停用','Disable'):t('启用','Enable'),row.id,false,'data-enable="'+(!row.enabled)+'"')+btn('account-delete',t('销户','Delete account'),row.id)):'')+'</div></article>';
     }).join('')+'</div><p data-none="accounts" hidden>'+t('没有匹配的账号','No matching accounts')+'</p>';
 }
 const textState=v=>v===true?t('已连接','Available'):v===false?t('未配置或不可用','Unavailable'):esc(v?.reason??v?.state??v??'—');
+function capacityBar(usage){
+  const u=usage??{};
+  if(!Number.isFinite(u.total)||!Number.isFinite(u.used)||u.total<=0)
+    return '<span class="live-hint">'+t('容量暂不可用','Capacity unavailable')+'</span>';
+  const pct=Math.min(100,Math.max(0,100*u.used/u.total));
+  return '<div class="volume-readout"><span>'+t('已用','Used')+' <b>'+humanBytes(u.used)+'</b> / '+humanBytes(u.total)+'</span><span>'+t('可用','Available')+' <b>'+humanBytes(u.free)+'</b></span></div>'+
+    '<div class="drive-bar"><meter min="0" max="100" high="85" optimum="0" value="'+pct+'" aria-label="'+t('已用空间','Space used')+'"></meter><b>'+(pct>0&&pct<0.1?'&lt;0.1':pct.toFixed(1))+'%</b></div>';
+}
+function driveMap(storage){
+  const volumes=storage?.volumes??[];
+  if(!volumes.length)return '';
+  const labels=v=>[v.mount==='/'?t('系统','System'):'',v.mount===storage.project_mount?t('成员项目','Projects'):''].filter(Boolean);
+  return '<div class="drive-map">'+volumes.filter(v=>!v.mount?.startsWith('/boot')||v.mount===storage.project_mount)
+    .sort((a,b)=>Number(b.mount===storage.project_mount)-Number(a.mount===storage.project_mount))
+    .map(v=>'<section><h3><code>'+esc(v.mount)+'</code> <small>'+esc(labels(v).join(' · ')||t('挂载卷','Volume'))+'</small></h3>'+capacityBar(v.usage)+'</section>').join('')+'</div>';
+}
+function runtimeRow(label,value,ok){
+  return '<div class="runtime-row"><dt>'+label+'</dt><dd class="'+(ok===true?'is-ready':ok===false?'is-caution':'')+'">'+esc(value)+'</dd></div>';
+}
+function runtimePanel(data,owner){
+  const {isolated,slurm,ssh_notebooks:ssh,hub,personal:p}=data;
+  const state=flag=>flag?t('已配置','Configured'):t('未就绪','Not ready');
+  const volumeTitle=(label,usage)=>'<h3>'+label+(usage?.mount?' · <code>'+esc(usage.mount)+'</code>'+(usage.mount==='/'?t('（系统盘）',' (system)'):''):'')+'</h3>';
+  const project='<section class="live-card runtime-summary"><div class="sectionhead"><h2>'+t('成员项目','Member projects')+'</h2><a href="#sessions">'+t('我的任务与会话','My jobs & sessions')+' →</a></div>'+
+    '<dl>'+runtimeRow(t('Linux 运行身份','Linux identity'),isolated?t('已配置隔离助手','Isolation helper configured'):t('共用服务账号','Shared service account'),isolated)+
+    runtimeRow('Jupyter',ssh?t('SSH 项目会话','SSH project sessions'):hub?'JupyterHub':state(false),ssh||hub)+
+    runtimeRow(t('Slurm 批处理','Slurm batch jobs'),state(slurm),slurm)+'</dl>'+
+    (!isolated?'<p class="runtime-note">'+t('当前项目共用 Linux 服务账号。开放多人运行代码前，请先配置独立运行身份和资源限额。','Projects share a Linux service account. Set up isolated identities and resource limits before allowing multiple users to run code.')+'</p>':'')+
+    volumeTitle(t('项目所在卷','Project volume'),data.project_volume)+capacityBar(data.project_volume)+'<a href="#storage">'+t('查看挂载点与磁盘','View mounts and disks')+' →</a></section>';
+  let personal='';
+  if(owner&&p){
+    const active=p.state==='active';
+    const statuses={active:t('运行中','Running'),inactive:t('已停止','Stopped'),activating:t('启动中','Starting'),failed:t('启动失败','Failed')};
+    const endpoint=p.local_port?'http://127.0.0.1:'+p.local_port:'';
+    const paths={projects:t('项目代码','Code'),notebooks:'Notebook',datasets:t('数据集','Datasets'),models:t('模型权重','Weights'),runs:t('训练结果','Runs'),environments:t('Python 环境','Environments'),packages:t('安装包','Packages'),cache:t('缓存','Cache')};
+    personal='<section class="live-card runtime-summary" data-personal-runtime><div class="sectionhead"><h2>'+t('个人 Jupyter','Personal Jupyter')+'</h2><span class="live-pill">'+t('仅群主可见','Owner only')+'</span></div>'+
+      '<dl>'+runtimeRow(t('服务器进程','Server process'),statuses[p.state]??t('状态未知','Unknown'),active)+
+      runtimeRow(t('开机自启','Start at boot'),p.startup==='enabled'?t('已开启','Enabled'):p.startup==='disabled'?t('已关闭','Disabled'):'—',p.startup==='enabled')+
+      runtimeRow(t('工作目录','Working directory'),p.root)+'</dl>'+
+      '<p class="live-hint">'+t('个人环境独立于成员项目。只在维护电脑上使用 SSH 隧道和个人令牌。','Separate from member projects. Use the SSH tunnel and a personal token on your maintenance computer.')+'</p>'+
+      (endpoint?'<div class="runtime-endpoint"><code>'+esc(endpoint)+'</code>'+btn('ops-copy-url',t('复制本机地址','Copy local URL'))+'</div>':'')+
+      volumeTitle(t('个人目录所在卷','Personal workspace volume'),p.capacity)+capacityBar(p.capacity)+'</section>'+
+      '<section class="live-card folder-guide"><div class="sectionhead"><h2>'+t('个人目录','Personal folders')+'</h2><code>'+esc(p.root)+'</code></div><div>'+
+      p.folders.filter(name=>Object.hasOwn(paths,name)).map(name=>'<div><code>'+esc(name)+'/</code><span>'+paths[name]+'</span></div>').join('')+
+      '</div>'+(!p.folders.length?empty(t('没有找到可用目录，请检查挂载点。','No folders found. Check the mount.')):'')+'</section>';
+  }
+  return '<div class="runtime-grid">'+project+personal+'</div>';
+}
+
 function storagePanel(storage){
   const s=storage??{}, unknown=t('当前未取得读数','Reading unavailable');
   const table=(headers,rows,numeric)=>'<div class="inventory-scroll"><table class="inventory-table"><thead><tr>'+
@@ -139,6 +191,15 @@ export async function refreshNetwork(ctx){
 export async function opsView({signal,user,route}){
   const section=route.view,heading=title(t(...pages[section]),groupName(section),btn('refresh',t('刷新','Refresh')));
   const perf=(groups)=>'<section class="live-card perf-panel" data-performance="'+groups+'"><p>'+t('正在读取设备…','Reading devices…')+'</p></section>';
+  if(section==='workspace'){
+    try{
+      const info=await api('/ops/workspace',{signal});
+      return heading+runtimePanel(info,user.role==='owner');
+    }catch(e){
+      if(e.status!==404)throw e;
+      return heading+'<section class="live-card" data-runtime-legacy><p>'+t('当前节点尚未提供运行环境概览，请更新管理台服务端。','Update the portal service to view runtime details on this node.')+'</p><a href="#storage">'+t('查看挂载点与磁盘','View mounts and disks')+' →</a></section>';
+    }
+  }
   if(section==='ops')return heading+perf('cpu memory gpu');
   const info=await api('/ops',{signal}),node=info.node??{},cap=info.capabilities??{},links=info.links??{};
   const power=info.power_telemetry??{},powerReasons={
@@ -151,12 +212,13 @@ export async function opsView({signal,user,route}){
   if(section==='audit')return heading+auditPanel(info.audit??[]);
   const invite=user.role==='owner'&&cap.invitation?'<a class="btn primary" href="'+esc(endpoint('/ops/invitation'))+'" download="LabCompute.labconnect">'+t('下载实验室连接文件','Download workspace invitation')+'</a>':empty(t('此节点尚未签发连接文件。','No invitation issued on this node.'));
   if(section==='invitation')return heading+'<section class="live-card"><p>'+t('向成员分发文件后，他们可在桌面设置里导入，再使用自己的账号登录。','Members import the file in desktop settings and sign in with their personal accounts.')+'</p>'+invite+'</section>';
-  if(section==='storage')return heading+perf('disk')+storagePanel(node.storage);
-  if(section==='network')return heading+perf('network')+networkPanel(node);
+  if(section==='storage')return heading+driveMap(node.storage)+storagePanel(node.storage)+perf('disk');
+  if(section==='network')return heading+networkPanel(node)+perf('network');
   if(section==='host')return heading+'<section class="live-card"><div class="sectionhead"><h2>'+t('主机','Host')+'</h2><div class="actions">'+(links.cockpit?external(links.cockpit,'Cockpit'):'')+(links.grafana?external(links.grafana,'Grafana'):'')+(links.ondemand?external(links.ondemand,'Open OnDemand'):'')+'</div></div>'+
     '<dl class="live-facts">'+nodeFact(t('操作系统','Operating system'),esc(node.platform??'—'))+nodeFact(t('内核','Kernel'),esc(node.kernel??'—'))+nodeFact(t('逻辑处理器','Logical processors'),esc(node.cpu_count??'—'))+nodeFact(t('物理内存','Memory'),humanBytes(node.memory_bytes))+
     nodeFact(t('可用内存','Available memory'),humanBytes(node.memory_available_bytes))+
-    '</dl>'+btn('ops-driver',t('选择维护窗口使用的驱动','Choose driver for maintenance'))+'</section>';
+    '</dl><div class="desk-tools"><a href="#workspace">'+t('运行环境','Runtime overview')+' →</a><a href="#ops">'+t('性能监控','Performance')+' →</a><a href="#resources">'+t('GPU 与 CUDA','GPU & CUDA')+' →</a></div></section>'+
+    driveMap(node.storage)+'<section class="live-card maintenance-panel"><div class="setting-row"><div><strong>'+t('驱动维护','Driver maintenance')+'</strong><p>'+t('记录维护窗口要使用的驱动版本。保存后不会安装驱动或重启主机。','Save a driver choice for the maintenance window. Saving leaves the running host and driver unchanged.')+'</p></div>'+btn('ops-driver',t('选择驱动','Choose driver'))+'</div></section>';
   if(section==='services')return heading+Object.entries(info.errors??{}).map(([key,msg])=>'<p class="live-problem">'+esc(key)+' · '+esc(msg)+'</p>').join('')+
     '<div class="live-admin-grid"><section class="live-card"><div class="sectionhead"><h2>'+t('系统服务','System services')+'</h2><span class="live-pill">'+textState(cap.systemd)+'</span></div>'+
     (services.length?services.map(s=>'<article class="live-entry"><strong>'+esc(s.unit)+'</strong><small>'+esc(s.state)+'</small><div class="actions">'+(cap.systemd===true?['start','stop','restart'].map((v,i)=>btn('ops-service',[t('启动','Start'),t('停止','Stop'),t('重启','Restart')][i],s.unit,false,'data-operation="'+v+'"')).join(''):'')+'</div></article>').join(''):empty(t('暂无可管理的服务。','No managed services.')))+'</section>'+
@@ -219,6 +281,12 @@ function driverDialog(){
   });
 }
 export async function adminAction(action,id,el,{refresh}){
+  if(action==='ops-copy-url'){
+    const value=el.closest('.runtime-endpoint').querySelector('code').textContent;
+    try{await navigator.clipboard.writeText(value);toast(t('已复制本机地址','Local URL copied'))}
+    catch{toast(t('请选中地址后手动复制','Select and copy the address manually'))}
+    return;
+  }
   if(action==='account-new'){
     modal({name:t('创建成员账号','Create member account'),fields:field(t('登录账号','Username'),input('id','','text','required autocomplete="off"'))+
       field(t('显示名称','Display name'),input('label','','text','required'))+field(t('初始密码（10–512 个字符）','Initial password (10–512 characters)'),input('password','','password','required autocomplete="new-password" minlength="10" maxlength="512"')),

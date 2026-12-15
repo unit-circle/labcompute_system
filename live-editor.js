@@ -54,7 +54,7 @@ async function readDraft(p,path,isNew,dir,signal){
   }
   signal.throwIfAborted();
   const name=isNew?'':path.split('/').at(-1);
-  const url='#editor?'+new URLSearchParams(isNew?{id:p.id,new:'1',dir}:{id:p.id,path});
+  const url='#editor?'+(p.explorer?'from=explorer&':'')+new URLSearchParams(isNew?{id:p.id,new:'1',dir}:{id:p.id,path});
   const file={project:p,path:isNew?'':path,dir,name,baseName:name,content:record.content,baseContent:record.content,etag:record.etag,url,busy:false};
   if(record.mode&&record.mode!=='text')file.preview=record;
   else loadText(file,record.content);
@@ -112,13 +112,13 @@ export {runActiveFile} from "./live-ide.js";
 export function renderLiveEditor(shell,focus=true,forceIde=false){
   if(!draft)return;
   const d=draft;
-  if(forceIde||ide.enabled()||ide.contains(d)){
+  if(!d.project.personal&&(forceIde||ide.enabled()||ide.contains(d))){
     ide.render(shell,d,{
       modified,readDraft,controls,focus,showConflict,renderPreview,
       update:()=>status(),
       activate:file=>{draft=file;history.replaceState(null,'',file.url);renderLiveEditor(shell)},
       save:()=>editorAction('editorsave'),
-      quit:()=>{clearDraft();location.hash='project?'+new URLSearchParams({id:d.project.id,tab:'files',dir:d.dir})}
+      quit:()=>{clearDraft();location.hash=(d.project.explorer?'explorer?':'project?')+new URLSearchParams({id:d.project.id,tab:'files',dir:d.dir})}
     });
     paint();status();if(d.conflict)showConflict(d,false);return;
   }
@@ -150,7 +150,7 @@ export function editorInput(el){
 }
 export async function editorAction(k,navigate){
   const d=draft;if(!d||d.busy)return;
-  if(k==='editorback'){navigate('project',{id:d.project.id,tab:'files',dir:d.dir});return}
+  if(k==='editorback'){navigate(d.project.explorer?'explorer':'project',{id:d.project.id,tab:'files',dir:d.dir});return}
   if(d.preview?.mode==='excerpt'&&['editor-head','editor-tail'].includes(k)){
     d.previewFrom=k==='editor-tail'?'tail':'head';
     const section=document.querySelector('.preview-content'),area=section.querySelector('pre');
@@ -179,11 +179,11 @@ export async function editorAction(k,navigate){
   }
   if(k==='editor-delete'){
     if(!d.path)return;
-    modal({name:t('删除项目文件','Delete project file'),fields:'<p>'+esc(d.path)+'</p>',submit:t('确认删除','Delete file'),onSave:async()=>{
+    modal({name:d.project.personal?t('删除文件','Delete file'):t('删除项目文件','Delete project file'),fields:'<p>'+esc(d.path)+'</p><p>'+t('将从服务器永久删除，无法撤销。','This permanently removes the file from the server.')+'</p>',submit:t('确认删除','Delete file'),onSave:async()=>{
       await api(projectPath(d.project.id)+'/file',{method:'DELETE',query:{path:d.path,etag:d.preview?.revision??d.etag}});
       if(draft!==d)return;
       if(ide.discardDeleted(d))return;
-      clearDraft();navigate('project',{id:d.project.id,tab:'files',dir:d.dir})}});return;
+      clearDraft();navigate(d.project.explorer?'explorer':'project',{id:d.project.id,tab:'files',dir:d.dir})}});return;
   }
   if(k!=='editorsave')return;
   try{await saveEditor(d,d.name.trim())}
@@ -206,11 +206,11 @@ async function saveEditor(d,name,copy=false){
     if(draft!==d&&!ide.contains(d))return;
     d.path=result.path??path;d.etag=result.etag;d.baseContent=content;d.sourceText=raw;d.baseName=name;d.conflict='';
     if(d.name===submittedName)d.name=name;
-    d.url='#editor?'+new URLSearchParams({id:d.project.id,path:d.path});
+    d.url='#editor?'+(d.project.explorer?'from=explorer&':'')+new URLSearchParams({id:d.project.id,path:d.path});
     if(draft!==d)return;
     const nameField=document.querySelector('[name=editorname]');nameField.value=d.name;
     nameField.dispatchEvent(new Event('input'));history.replaceState(null,'',d.url);
-    document.title=name+' · LabCompute';problem('');toast(t('已保存到项目目录','Saved to project'));
+    document.title=name+' · LabCompute';problem('');toast(d.project.personal?t('已保存到个人 Jupyter 目录','Saved to personal Jupyter'):t('已保存到项目目录','Saved to project'));
     if(ide.contains(d)){ide.saved(d);return}
     const download=document.querySelector('a.editor-sideaction[download]');
     if(download)download.href=endpoint(projectPath(d.project.id)+'/download',{path:d.path});
