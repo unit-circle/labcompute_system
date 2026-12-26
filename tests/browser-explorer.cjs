@@ -2,6 +2,43 @@
 const assert=require('node:assert/strict');
 const path=require('node:path');
 const {withPortalBrowser,newPassword}=require('./browser-smoke.cjs');
+
+async function checkEmptyPersonalFolder(browser,base,storageState){
+ // A 2560 × 1350 desktop at 125% scaling, before the owner has created a project.
+ const desktop=await browser.newContext({viewport:{width:2048,height:1080},deviceScaleFactor:1.25,storageState});
+ try{
+   const page=await desktop.newPage();
+   page.setDefaultTimeout(5000);
+   await page.goto(base+'/#explorer?id=personal%3Anotebooks');
+   const panel=page.locator('.file-browser');
+   await panel.locator('nav a[aria-current][href*="personal%3Anotebooks"]').waitFor();
+   await panel.locator('[data-file-empty] > .fs-empty-content').waitFor();
+   assert.equal(await panel.locator('tbody tr').count(),0);
+   await page.evaluate(()=>document.fonts.ready);
+   const layout=await panel.evaluate(el=>{
+     const list=el.querySelector('.file-scroll'),box=list.getBoundingClientRect();
+     const head=list.querySelector('thead').getBoundingClientRect();
+     // Measure the icon, message and action together, not their full-height container.
+     const content=document.createRange();
+     content.selectNodeContents(list.querySelector('.fs-empty-content'));
+     const message=content.getBoundingClientRect();
+     return {
+       bottom:innerHeight-el.getBoundingClientRect().bottom,
+       x:(message.left+message.right-box.left-box.right)/2,
+       y:(message.top+message.bottom-head.bottom-box.bottom)/2,
+       columns:[...list.querySelectorAll('th')].map(th=>th.getBoundingClientRect().width),
+       width:box.width,overflow:Math.max(document.documentElement.scrollWidth-innerWidth,list.scrollWidth-list.clientWidth)
+     };
+   });
+   if(process.env.LABCOMPUTE_UI_SHOTS)await page.screenshot({path:path.join(process.env.LABCOMPUTE_UI_SHOTS,'files-personal-empty.png'),animations:'disabled'});
+   const [name,modified,size,actions]=layout.columns,details=JSON.stringify(layout);
+   assert.ok(layout.bottom>=8&&layout.bottom<=48,'Expected 8–48 px below the explorer: '+details);
+   assert.ok(Math.abs(layout.x)<=8&&Math.abs(layout.y)<=8,'Empty state not centered below headers: '+details);
+   assert.ok(name>=layout.width*.4&&modified>=150&&size>=80&&actions>=140,'Cramped file columns: '+details);
+   assert.ok(layout.overflow<=1,'Horizontal overflow: '+details);
+ }finally{await desktop.close()}
+}
+
 withPortalBrowser(async(browser,base)=>{
  const ctx=await browser.newContext({viewport:{width:1440,height:880}});
  const auth={username:'researcher',password:newPassword()},headers={'X-LabCompute':'1'};
@@ -9,6 +46,7 @@ withPortalBrowser(async(browser,base)=>{
    const r=await ctx.request.post(base+'/api/'+route,{headers,data});assert.ok(r.ok(),route);return r;
  };
  await post('setup',auth);await post('auth/login',auth);
+ await checkEmptyPersonalFolder(browser,base,await ctx.storageState());
  const project=await(await post('projects',{name:'Robot Vision'})).json();
  await post('projects',{name:'Assembly'});
  const page=await ctx.newPage(),errors=[];
@@ -25,7 +63,7 @@ withPortalBrowser(async(browser,base)=>{
  await page.goto(base+'/#explorer?id='+project.id);
  await explorer.locator('[data-op=folder]').click();
  await modal.locator('[name=name]').fill('images');await confirm();
- await explorer.locator('[data-op=upload]').click();
+ await explorer.locator('.file-commands [data-op=upload]').click();
  await modal.locator('[type=file]').setInputFiles(['main.py','labels.csv','README.md'].map(name=>({name,mimeType:'text/plain',buffer:Buffer.from('hello')})));await confirm();
  await item('main.py').waitFor();
  await explorer.locator('input[type=search]').fill('labels');assert.equal(await explorer.locator('tbody tr:visible').count(),1);

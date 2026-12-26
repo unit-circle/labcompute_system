@@ -456,14 +456,14 @@ def _system_directory(path):
         os.close(fd)
 
 
-def _system_page(directory, after, query, hidden, folders, allowed_names=None):
+def _system_page(directory, after, query, hidden, folders, allowed_names=None, protected=()):
     # Keep at most one page of names in memory, even on large dataset volumes.
     needle = query.casefold()
 
     def candidates(items):
         for entry in items:
             name = entry.name
-            if allowed_names is not None and name not in allowed_names:
+            if name in protected or (allowed_names is not None and name not in allowed_names):
                 continue
             if name <= after or (not hidden and name.startswith('.')) or needle not in name.casefold():
                 continue
@@ -504,6 +504,8 @@ def _workspace_directory(store, requested, uid):
     target = requested
     if requested.is_relative_to(store.display_homes):
         target = store.homes / requested.relative_to(store.display_homes)
+    if '.labcompute-drives' in target.parts or any(target.is_relative_to(d.root) for d in store.drive_config().values()):
+        raise HTTPException(403, 'Protected data drive directory.')
     if not target.is_relative_to(store.root):
         return target, None
     allowed = {store.root: {store.homes.name, store.libraries.name},
@@ -530,9 +532,10 @@ def system_directories(request: Request, path: str = '/', after: str = '', q: st
         raise HTTPException(422, 'Invalid absolute directory path.')
     requested = Path('/' + path.lstrip('/'))
     target, allowed = _workspace_directory(store, requested, user['id'])
+    protected = {'.labcompute-drives'} | {d.root.name for d in store.drive_config().values() if d.root.parent == target}
     try:
         with _system_directory(target) as directory:
-            page = _system_page(directory, after, q, hidden, folders, allowed)
+            page = _system_page(directory, after, q, hidden, folders, allowed, protected)
     except (FileNotFoundError, NotADirectoryError):
         raise HTTPException(404, 'Directory unavailable or symbolic link.') from None
     except PermissionError:

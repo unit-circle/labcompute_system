@@ -29,6 +29,24 @@ const browse=(id,dir='')=>hashLink('explorer',{id,dir});
 const open=(id,params)=>hashLink('editor',{id,from:'explorer',...params});
 const places={projects:['代码项目','Code'],notebooks:['笔记本','Notebooks'],datasets:['数据集','Datasets'],models:['模型','Models'],runs:['训练结果','Runs']};
 const systemURL=(dir='/')=>hashLink('explorer',{system:dir});
+// Keep the empty state in the same pane as the rows, including during a search.
+function emptyFolder(query){
+ const folder='<svg viewBox="0 0 156 100" class="fs-illustration" aria-hidden="true">'+
+   '<defs><linearGradient id="fs-cover" x2="0" y2="1"><stop stop-color="#7bdfc6"/><stop offset="1" stop-color="#2baf99"/></linearGradient></defs>'+
+   '<ellipse cx="78" cy="89" rx="54" ry="6" fill="#158878" opacity=".12"/>'+
+   '<path fill="#147a74" d="M30 32q0-7 7-7h26l9 9h44q7 0 7 7v38q0 7-8 7H38q-8 0-8-8z"/>'+
+   '<g transform="rotate(-9 74 50)"><rect x="47" y="12" width="61" height="61" rx="5" fill="#deeeff" stroke="#9cc8e2"/>'+
+   '<path d="M57 23h27m-27 7h38" stroke="#85b2d6" stroke-width="3" stroke-linecap="round"/></g>'+
+   '<path fill="#fff" stroke="#addfcf" d="M40 37h75v36H40z"/>'+
+   '<path fill="url(#fs-cover)" d="M33 43h91q8 0 6 8l-9 29q-2 7-9 7H40q-7 0-8-7l-5-30q-1-7 6-7z"/>'+
+   '<path fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="M77 76V55m-8 8 8-8 8 8"/>'+
+   '<path d="M13 44h9m-4.5-4.5v9M124 17h12m-6-6v12" stroke="#63b2a8" stroke-width="2.5" stroke-linecap="round"/>'+
+   '<circle cx="140" cy="65" r="3" fill="#78add8"/></svg>';
+ return '<div class="fs-empty-content">'+(query?icon('search'):folder)+
+   '<strong>'+(query?t('未找到匹配的文件。','No matches.'):t('这个文件夹是空的。','This folder is empty.'))+'</strong>'+
+   (query?'<button type="button" data-op="clear-filter">'+t('清除搜索','Clear search')+'</button>':
+     '<button type="button" data-op="pick-files">'+icon('upload')+t('从本机上传','Upload from computer')+'</button>')+'</div>';
+}
 const join=(dir,name)=>dir==='/'?'/'+name:childPath(dir,name);
 const titleOf=entry=>({folder:t('文件夹','Folder'),file:t('文件','File'),link:t('符号链接','Symbolic link'),special:t('设备或特殊文件','Device or special file')})[entry.kind]||t('不可访问','Unavailable');
 const folderArt={
@@ -81,9 +99,29 @@ function treeLinks(parent,result,here){
      '<a href="'+esc(systemURL(path))+'" title="'+esc(path)+'"'+(active?' aria-current="location"':'')+'>'+art(e,parent)+'<span>'+esc(e.name)+'</span></a></div><div class="fs-twigs" hidden></div></div>';
  }).join('')+(result.next?'<button class="fs-next" data-op="branches" data-dir="'+esc(parent)+'" data-after="'+esc(result.next)+'">'+t('更多目录','More folders')+'</button>':'');
 }
+const driveArt='<svg viewBox="0 0 40 34" aria-hidden="true" width="35" height="30"><path d="M3 21 9 6Q10 4 13 4H28Q31 4 32 7L37 21Z" fill="#76a8d4"/><rect x="3" y="18" width="34" height="13" rx="4" fill="#37668f"/><path d="M9 24.5h13" stroke="#d0eeff" stroke-width="2.4" stroke-linecap="round"/><circle r="2" cx="30" cy="24.5" fill="#8bffd1"/><path d="M13 12h14" stroke="#d4edff" stroke-width="2.2" stroke-linecap="round"/></svg>';
+function drivesNav(roots,p){
+ const drives=roots.filter(r=>r.drive);
+ if(!drives.length)return '';
+ return '<h3>'+t('我的数据盘','My drives')+'</h3>'+drives.map(d=>{
+   const detail=t('整盘可用 ','Volume free ')+humanBytes(d.free);
+   return '<a class="fs-drive" href="'+esc(browse(d.id))+'" title="'+esc(d.name+' · '+d.mount+' · '+detail)+'"'+(p?.id===d.id?' aria-current="true"':'')+'>'+driveArt+
+     '<span><b>'+esc(d.name)+'</b><small>'+esc(detail)+'</small></span></a>';
+ }).join('');
+}
+function driveSummary(d,dir){
+ const used=d.total>0?Math.max(0,Math.min(100,d.used*100/d.total)):0;
+ const path=d.runtime_path&&join(d.runtime_path,dir).replace(/\/$/,'');
+ return '<section class="fs-capacity"><div class="fs-dial" aria-hidden="true" style="--angle:'+used*3.6+'deg">'+driveArt+'</div>'+
+   '<div><strong>'+esc(d.name)+' <code>'+esc(d.mount)+'</code></strong><small>'+t('仅本人读写','Private read and write')+'</small></div>'+
+   '<div><strong>'+humanBytes(d.free)+'</strong><small>'+t('整盘可用','Volume free')+'</small></div>'+
+   '<div><strong>'+humanBytes(d.total)+'</strong><small>'+t('整盘容量','Volume size')+'</small></div>'+
+   (path?'<button class="fs-runtime" type="button" data-op="copy-runtime" title="'+esc(path)+'"><span>'+t('复制 Jupyter 路径','Copy Jupyter path')+'</span><code>'+esc(path)+'</code>'+icon('copy')+'</button>':'')+
+   '</section>';
+}
 function locations(roots,p,here,branch){
  const group=(personal,label)=>{
-   const list=roots.filter(r=>!!r.personal===personal);
+   const list=roots.filter(r=>!r.drive&&!!r.personal===personal);
    return list.length?'<h3>'+label+'</h3>'+list.map(r=>'<a href="'+esc(browse(r.id))+'" title="'+esc(r.display_path||r.path)+'" '+(p?.id===r.id?'aria-current="true"':'')+'>'+
    art({kind:'folder',name:r.personal?r.id.slice(9):'projects'},'')+'<span>'+esc(r.name)+'</span></a>').join(''):'';
  };
@@ -91,7 +129,7 @@ function locations(roots,p,here,branch){
  return '<nav aria-label="'+t('文件位置','Locations')+'">'+(branch?
    '<div class="fs-host"><a href="'+systemURL()+'" '+(here==='/'?'aria-current="location"':'')+'>'+icon('server')+'<span>'+label+'</span><code>/</code></a>'+
    '<div class="fs-roots">'+treeLinks('/',branch,here)+'</div></div>':'')+
-   group(false,t('我的项目','My projects'))+group(true,t('个人 Jupyter','Personal Jupyter'))+'</nav>';
+   drivesNav(roots,p)+group(false,t('我的项目','My projects'))+group(true,t('个人 Jupyter','Personal Jupyter'))+'</nav>';
 }
 function fullPath(p,dir){
  if(!p)return dir;
@@ -99,9 +137,9 @@ function fullPath(p,dir){
  if(!dir)return base;
  return base.includes('\\')?base+'\\'+dir.replaceAll('/','\\'):join(base,dir);
 }
-function authorizedFolder(roots,path){
+function authorizedFolder(roots,path,includeRuntime=false){
  let best=null;
- for(const r of roots)for(const base of [r.display_path,r.path]){
+ for(const r of roots)for(const base of [r.display_path,r.path,includeRuntime&&r.runtime_path]){
    if(base&&(path===base||path.startsWith(base+'/'))&&(!best||base.length>best.base.length)){
      best={base,url:browse(r.id,path.slice(base.length+1))};
    }
@@ -110,7 +148,7 @@ function authorizedFolder(roots,path){
 }
 const fileSearch=()=>'<label class="catalog-search">'+icon('search')+'<input type="search" placeholder="'+t('搜索当前目录','Search this folder')+'" aria-label="'+t('搜索文件','Search files')+'"></label>';
 function address(p,dir,enabled,system=false){
- const value=fullPath(p,dir),up=p?(dir?browse(p.id,parentPath(dir)):system?systemURL(parentPath(value)||'/'):''):(dir!=='/'?systemURL(parentPath(dir)||'/'):'');
+ const value=fullPath(p,dir),up=p?(dir?browse(p.id,parentPath(dir)):system&&!p.drive?systemURL(parentPath(value)||'/'):''):(dir!=='/'?systemURL(parentPath(dir)||'/'):'');
  const label=t('上一级','Up one level'),placeholder=t('输入绝对路径，按 Enter 打开目录','Enter an absolute path and press Enter');
  const parts=dir.split('/').filter(Boolean);
  const crumbs=parts.length?['',...parts].map((name,i)=>{
@@ -130,10 +168,10 @@ function bindLocation(panel,ctx){
    const raw=field.value;
    if(!raw.startsWith('/')||raw.split('/').includes('..')){toast(t('请输入从 / 开始的完整目录路径。','Enter a full directory path starting with /.'));return}
    const path='/'+raw.split('/').filter(s=>s&&s!=='.').join('/');
-   const match=authorizedFolder(roots,path);
-   if(match){location.hash=match;return}
+   const match=authorizedFolder(roots,path,true);
+   if(match){field.value=fullPath(p,dir);location.hash=match;return}
    if(ctx.systemFiles){location.hash=systemURL(path);return}
-   toast(t('只能打开已授权的项目目录。','Only authorized project directories are available.'));
+   toast(t('只能打开已授权的目录。','Only authorized directories are available.'));
  };
  field.onfocus=()=>field.select();
  field.onkeydown=e=>{if(e.key==='Escape'){field.value=fullPath(p,dir);field.blur()}};
@@ -174,7 +212,7 @@ function bindLocation(panel,ctx){
 }
 
 export {art as fileArt,icon as fileIcon,copyPath};
-function copyPath(panel,absolute){
+function copyPath(panel,absolute,success=t('已复制服务器路径','Server path copied')){
      const fallback=()=>{
        const box=panel.querySelector('.file-location');
        if(!box){window.getSelection()?.removeAllRanges();const input=panel.querySelector('.fs-address input');input.focus();input.select();return}
@@ -183,7 +221,7 @@ function copyPath(panel,absolute){
        toast(t('路径已选中，按 Ctrl+C 复制。','Path selected. Press Ctrl+C to copy.'));
      };
      if(!navigator.clipboard?.writeText)fallback();
-     else navigator.clipboard.writeText(absolute).then(()=>toast(t('已复制服务器路径','Server path copied')),fallback);
+     else navigator.clipboard.writeText(absolute).then(()=>toast(success),fallback);
 }
 let systemLayout='icons';
 function hostPage(roots,dir,branch){
@@ -254,6 +292,14 @@ function mountHost(panel,ctx){
 export async function explorerRoots(ctx){
  const {user,projects,signal}=ctx;
  const roots=projects.filter(p=>p.owner===user.id).map(p=>({...p,explorer:true}));
+ const inventory=await api('/file-drives',{signal}).catch(e=>{
+   if(signal.aborted)throw e;
+   if(e.status!==404)toast(t('暂时无法读取数据盘。','Drive information is currently unavailable.'));
+   return {};
+ });
+ for(const drive of inventory.drives??[]){
+   roots.push({...drive,personal:true,drive:true,explorer:true});
+ }
  if(user.role==='owner'){
    const {personal,system_files}=await api('/ops/workspace',{signal}).catch(e=>{if(e.status!==404)throw e;return {}});
    ctx.systemFiles=system_files===true;
@@ -301,12 +347,12 @@ export async function explorerView(ctx){
      (entry.revision?itemAction('rename',t('重命名','Rename'))+itemAction('delete',t('删除','Delete')):'')+'</div></td></tr>';
  };
  return heading+'<section class="live-card file-browser">'+locations(roots,p,'',branch)+'<div class="file-body">'+
-   address(p,dir,fullPath(p,'').startsWith('/'),ctx.systemFiles)+
+   (p.drive&&!listing.error?driveSummary(p,dir):'')+address(p,dir,fullPath(p,'').startsWith('/'),ctx.systemFiles)+
    (listing.error?'<div class="fs-empty" role="alert">'+esc(listing.error)+'</div>':'<div class="file-commands"><a class="btn primary" href="'+esc(open(p.id,{dir,new:'1'}))+'">'+icon('create')+t('新建文件','New file')+'</a><button class="btn" data-op="folder">'+icon('folder')+t('新建文件夹','New folder')+'</button>'+
    '<button class="btn" data-op="upload">'+icon('upload')+t('上传文件','Upload files')+'</button>'+fileSearch()+'</div>'+
    '<div class="file-scroll"><table><thead><tr><th aria-sort="ascending"><button data-sort="name">'+t('名称','Name')+' <span>↑</span></button></th><th><button data-sort="mtime">'+t('修改时间','Modified')+' <span></span></button></th><th><button data-sort="size">'+t('大小','Size')+' <span></span></button></th><th>'+t('操作','Actions')+'</th></tr></thead><tbody>'+
    entries.map(row).join('')+'</tbody></table><div data-file-empty hidden></div></div><footer class="file-status"><p class="file-count" role="status"></p>'+
-   '<p class="file-location">'+(p.personal?t('个人 Jupyter 数据目录，仅群主可见。','Personal Jupyter folder · owner only'):t('项目目录，与个人 Jupyter 分开存放。','Project files are separate from personal Jupyter.'))+'</p></footer>')+'</div></section>';
+   '<p class="file-location">'+(p.drive?t('各账号目录独立，剩余容量由全盘共享。','Folders are private. Free space is shared across the volume.'):p.personal?t('个人 Jupyter 数据目录，仅群主可见。','Personal Jupyter folder · owner only'):t('项目目录，与个人 Jupyter 分开存放。','Project files are separate from personal Jupyter.'))+'</p></footer>')+'</div></section>';
 }
 
 export function mountExplorer(shell,ctx){
@@ -329,7 +375,8 @@ export function mountExplorer(shell,ctx){
      if(!row.hidden)count++;
    }
    const tip=panel.querySelector('[data-file-empty]');
-   tip.hidden=count>0;tip.textContent=q?t('未找到匹配的文件。','No matches.'):t('这个文件夹是空的。','This folder is empty.');
+   tip.hidden=count>0;
+   if(!count)tip.innerHTML=emptyFolder(q);
    panel.querySelector('.file-count').textContent=(q?count+' / ':'')+t(rows.length+' 项',rows.length+(rows.length===1?' item':' items'));
  }
  query.oninput=filter;filter();
@@ -352,13 +399,15 @@ export function mountExplorer(shell,ctx){
    }
    const op=e.target.closest('[data-op]')?.dataset.op;
    if(!op||op==='expand'||op==='branches')return;
+   if(op==='clear-filter'){query.value='';filter();query.focus();return}
+   if(op==='copy-runtime'&&p.runtime_path){copyPath(panel,dir?join(p.runtime_path,dir):p.runtime_path,t('已复制 Jupyter 路径','Jupyter path copied'));return}
    const entry=entries[e.target.closest('tr')?.dataset.entry];
    const path=entry?childPath(dir,entry.name):dir;
    if(op==='copy'||op==='copy-dir'){
      copyPath(panel,fullPath(p,path));
      return;
    }
-   if(op==='upload'){
+   if(op==='upload'||op==='pick-files'){
      modal({name:t('上传文件','Upload files'),fields:field(t('选择本机文件','Choose local files'),'<input type="file" name="upload" multiple required>')+'<p role="status"></p>',
        submit:t('上传','Upload'),onSave:async f=>{
          const files=Array.from(f.elements.upload.files);

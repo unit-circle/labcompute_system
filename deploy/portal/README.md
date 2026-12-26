@@ -1,5 +1,21 @@
 # Ubuntu 门户服务
 
+## 在数据卷上提供个人空间
+
+文件资源管理器按已挂载的文件系统提供空间。一个 RAID 卷下的多个物理盘共用同一份容量，每个卷配置一次。先核对 `findmnt --mountpoint /data` 的设备和挂载状态。确认 `/data/lab-drives` 不存在后，使用 `sudo install -d -o labcompute -g labcompute -m 0700 /data/lab-drives` 新建专用目录。账号和路径应与实际部署一致，目录不得覆盖已有项目、个人 Jupyter 目录或其他卷的受管目录。
+
+在门户的 EnvironmentFile 加入以下一行。多卷可在同一 JSON 数组追加不同的 id 和路径。设置后重启门户。
+
+```ini
+LABCOMPUTE_DRIVES_JSON='[{"id":"data","name":"数据盘 1","mount":"/data","root":"/data/lab-drives"}]'
+```
+
+门户为每个账号首次打开的盘创建独立目录。界面显示整盘可用容量，所有成员共用剩余空间，当前没有个人硬配额。卷掉线、只读或目录权限不符时停止提供该盘，避免写到系统盘。原项目和 Jupyter 文件保持原位。群主的主机目录浏览也不列出这些受管目录。
+
+新启动的 SSH 项目 Jupyter 和项目终端将该账号的目录挂载在 `/drives/data`。外部 JupyterHub、独立 Jupyter 和 Slurm 不自动挂载。移除配置会隐藏入口并阻止通过门户继续访问，已启动的会话需结束后才会释放挂载。删除账号不会删除磁盘文件，重建同名账号会获得独立的新空间。
+
+## 安装与配置
+
 部署对象是已维护的 Ubuntu Server 和现有网络。以下步骤在获准的目标机上由宿主机运维人员执行。对外域名示例是 `portal.example.org`，DNS、证书和反向代理需要按现场配置。
 
 新节点可从已核对的干净 Git checkout 运行 `bash deploy/portal/install.sh --check` 检查目录、账号和基础工具。确认首次安装后运行 `sudo bash deploy/portal/install.sh --apply https://你的门户域名 群主账号名`。脚本在独立 venv 获取 Python 依赖，创建本节所述服务身份、文件 helper 和 unit，交互设置密码，并检查环回健康端点。已有安装、冲突账号或已有配置会提示使用下面的逐步部署。Slurm、CUDA 驱动、JupyterHub、DNS 和代理由现场运维按各自配置接入。

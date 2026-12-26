@@ -16,7 +16,8 @@ import subprocess
 import sys
 import time
 import uuid
-from contextlib import closing, contextmanager, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
+from dataclasses import dataclass
 from functools import wraps
 from pathlib import Path
 from typing import Callable, Iterator
@@ -196,14 +197,18 @@ def _purge_staged(path: Path):
 
 
 @contextmanager
-def _folder(root: Path, parts: list[str]):
+def _folder(root: Path | _At | _Drive, parts: list[str]):
     """On Linux hold each parent fd while opening its child with O_NOFOLLOW."""
-    path = root
+    if isinstance(root, _Drive):
+        with root.open(parts[0]) as home, _folder(home, parts[1:]) as folder:
+            yield folder
+        return
+    path = root.path if isinstance(root, _At) else root
     fd = None
     try:
         if POSIX_FD:
-            fd = os.open(root, os.O_RDONLY | DIRECTORY | NOFOLLOW)
-        elif _special(root.lstat()) or not root.is_dir():
+            fd = os.dup(root.fd) if isinstance(root, _At) else os.open(root, os.O_RDONLY | DIRECTORY | NOFOLLOW)
+        elif _special(path.lstat()) or not path.is_dir():
             raise CoreError(403, "Folder unavailable")
         for part in parts:
             path = path / part
@@ -327,6 +332,53 @@ CREATE TABLE IF NOT EXISTS audit_core (
 
 
 PERSONAL_AREAS = ("projects", "notebooks", "datasets", "models", "runs")
+
+
+def _mounted_device(mount: Path) -> int:
+    """Never treat the empty mount point left on the system disk as a volume."""
+    info = mount.lstat()
+    if (_special(info) or not os.path.ismount(mount) or
+            info.st_dev == Path(mount.anchor).stat().st_dev):
+        raise CoreError(503, "Data drive is not mounted")
+    return info.st_dev
+
+
+@dataclass(frozen=True)
+class _Drive:
+    key: str
+    name: str
+    mount: Path
+    root: Path
+
+    @contextmanager
+    def open(self, member=None):
+        # Pin the verified volume before mkdir. A concurrent unmount must not
+        # redirect writes into an ordinary directory on the system partition.
+        with ExitStack() as stack:
+            try:
+                device = _mounted_device(self.mount)
+                _check_project_mounts(self.root)
+                base = stack.enter_context(_folder(Path(self.root.anchor), list(self.root.parts[1:])))
+
+                def verify(folder):
+                    info = os.fstat(folder.fd) if folder.fd is not None else folder.path.lstat()
+                    if info.st_dev != device or (POSIX_FD and (
+                            info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o777 != 0o700)):
+                        raise CoreError(503, "Drive storage must be private")
+
+                verify(base)
+                if POSIX_FD and os.fstatvfs(base.fd).f_flag & os.ST_RDONLY:
+                    raise CoreError(503, "Data drive is read-only")
+                if member is not None:
+                    try:
+                        os.mkdir(base.arg(member), mode=0o700, dir_fd=base.fd)
+                    except FileExistsError:
+                        pass
+                    base = stack.enter_context(_folder(base, [member]))
+                    verify(base)
+            except (OSError, CoreError):
+                raise CoreError(503, "Data drive unavailable") from None
+            yield base
 
 
 class Core:
@@ -917,11 +969,78 @@ class Core:
                 raise CoreError(409, "Project name already exists") from None
             return self._project(db, actor_id, project_id)
 
+    def drive_config(self) -> dict[str, _Drive]:
+        raw = os.getenv("LABCOMPUTE_DRIVES_JSON")
+        if not raw:
+            return {}
+        try:
+            items = json.loads(raw)
+        except (ValueError, RecursionError):
+            raise CoreError(503, "Invalid data drive configuration") from None
+        if not isinstance(items, list):
+            raise CoreError(503, "Expected a list of data drives")
+        reserved = [self.root, self.display_homes]
+        personal = Path(os.getenv("LABCOMPUTE_PERSONAL_ROOT", ""))
+        if personal.is_absolute():
+            reserved.extend(personal / area for area in PERSONAL_AREAS)
+        drives = {}
+        for item in items:
+            if (not isinstance(item, dict) or
+                    not all(isinstance(item.get(field), str) for field in ("id", "name", "mount", "root"))):
+                raise CoreError(503, "Invalid data drive configuration")
+            key, name = item["id"], item["name"].strip()
+            mount, root = Path(item["mount"]), Path(item["root"])
+            if (not re.fullmatch("[a-z][a-z0-9_-]{0,31}", key) or key in drives or
+                    not name or len(name) > 64 or not name.isprintable() or
+                    not mount.is_absolute() or mount == Path(mount.anchor) or mount not in root.parents or
+                    ".." in root.parts or any(c in str(root) for c in ("\0", "\n", "\r", "$", "%")) or
+                    any(root.is_relative_to(p) or p.is_relative_to(root) for p in reserved)):
+                raise CoreError(503, "Invalid or overlapping data drive")
+            reserved.append(root)
+            drives[key] = _Drive(key, name, mount, root)
+        return drives
+
+    def _drive_member(self, db, actor_id):
+        self._user(db, actor_id)
+        # Match the account-instance binding used for personal Jupyter storage.
+        # Renaming the display label or resetting the password preserves files.
+        created, = db.execute("SELECT created FROM users WHERE id=?", (actor_id,)).fetchone()
+        return actor_id + "-" + _fingerprint(_utf8(_json([actor_id, created])))[:32]
+
+    def _online_drives(self, actor_id, *, prepare):
+        with closing(self.connect()) as db:
+            db.execute("BEGIN")
+            member = self._drive_member(db, actor_id)
+        for drive in self.drive_config().values():
+            try:
+                with drive.open(member if prepare else None) as folder:
+                    usage = shutil.disk_usage(folder.fd if folder.fd is not None else folder.path)
+            except (CoreError, OSError):
+                # A disconnected volume must not block other volumes or projects.
+                continue
+            yield drive, drive.root / member, usage
+
+    def file_drives(self, actor_id, *, notebooks=False):
+        return [{"id": "drive:" + d.key, "name": d.name, "mount": str(d.mount),
+                 "display_path": str(path), "runtime_path": "/drives/" + d.key if notebooks else "",
+                 "total": usage.total, "used": usage.used, "free": usage.free}
+                for d, path, usage in self._online_drives(actor_id, prepare=False)]
+
+    def member_drive_paths(self, actor_id) -> dict[str, Path]:
+        return {d.key: path for d, path, _ in self._online_drives(actor_id, prepare=True)}
+
     def _file_area(self, actor_id, project_id, db=None):
         """Resolve file operations separately from compute/project identities."""
         if db is None:
             with closing(self.connect()) as conn:
+                conn.execute("BEGIN")
                 return self._file_area(actor_id, project_id, conn)
+        if project_id.startswith("drive:"):
+            member = self._drive_member(db, actor_id)
+            drive = self.drive_config().get(project_id[len("drive:"):])
+            if drive is None:
+                raise CoreError(404, "Unknown data drive")
+            return drive, [member], False
         if project_id.startswith("personal:"):
             area = project_id[len("personal:"):]
             if not self.personal_access(actor_id, db):
@@ -1059,7 +1178,8 @@ class Core:
                     if not os.path.samestat(os.fstat(out.fileno()), parent.stat(temporary)):
                         raise CoreError(409, "Upload destination changed")
                 with self.transaction() as db:
-                    self._file_area(actor_id, project_id, db)
+                    if self._file_area(actor_id, project_id, db) != (root, prefix, shared):
+                        raise CoreError(409, "Upload destination changed")
                     os.link(tmp, parent.arg(name), src_dir_fd=parent.fd, dst_dir_fd=parent.fd)
                     if parent.fd is not None:
                         os.fsync(parent.fd)

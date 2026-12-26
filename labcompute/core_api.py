@@ -167,6 +167,13 @@ def list_projects(request: Request):
     return {"projects": core(request).projects(actor(request)["id"])}
 
 
+@router.get("/file-drives")
+def file_drives(request: Request):
+    user = actor(request)
+    notebooks = request.app.state.compute.notebooks
+    return {"drives": core(request).file_drives(user["id"], notebooks=notebooks.available)}
+
+
 @router.post("/projects", status_code=201)
 def create_project(request: Request, body: NewProject):
     user=actor(request)

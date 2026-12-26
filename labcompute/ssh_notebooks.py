@@ -1,4 +1,4 @@
-"""Single-node SSH notebooks with project-only mounts and private socket forwarding."""
+"""Single-node SSH notebooks with isolated project and member mounts."""
 import json
 import os
 import re
@@ -22,6 +22,21 @@ from .memory_policy import automatic_memory
 from .notebook_cpu import notebook_topology, select_session_cpus, session_cpu_limits
 from . import assets
 from .runtimes import resolve_runtime
+
+
+def _member_mounts(core, owner):
+    # Core selects private, online directories by account instance. Bind each
+    # leaf independently, outside /workspace where project code controls links.
+    mounts = []
+    for drive, leaf in core.member_drive_paths(owner).items():
+        # The arguments pass through systemd-run before bubblewrap sees them.
+        if (not re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', drive)
+                or not leaf.is_absolute() or leaf.parent == leaf
+                or re.search(r'[$%\x00-\x1f]', str(leaf))
+                or not leaf.is_dir() or leaf.resolve() != leaf):
+            raise HTTPException(503, 'Invalid private notebook drive')
+        mounts.extend(['--bind', str(leaf), '/drives/' + drive])
+    return mounts
 
 
 if sys.platform == "linux":
@@ -143,6 +158,7 @@ class SSHNotebooks:
             executable = Path(runtime.get('executable') or sys.executable)
             overlays = assets.runtime_paths(self.core, owner, project, expected_runtime={
                 'runtime_id': runtime['id'], 'runtime_fingerprint': runtime['fingerprint']})
+            drive_mounts = _member_mounts(self.core, info['owner'])
             base = Path('/run/user') / str(os.getuid())
             ident = uuid.uuid4().hex
             socket_root = base
@@ -226,6 +242,7 @@ class SSHNotebooks:
                 cmd += ['--ro-bind', str(folder / 'pypi.sock'), '/pypi.sock',
                         '--ro-bind', str(Path(pip.__file__).parent), '/lc-pip/pip',
                         '--ro-bind', str(Path(__file__).resolve().parents[1] / 'desktop/terminal'), '/lc-static/terminal']
+                cmd += drive_mounts
                 cmd += ['--ro-bind', str(server_env), '/engine', '--bind', info['path'], '/workspace',
                         '--bind', str(transport), '/transport', '--ro-bind', str(Path(__file__).with_name('notebook_kernel.py')), '/boot.py',
                         '--chdir', '/workspace', '--', '/engine/bin/python', '-I', '/boot.py']

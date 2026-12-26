@@ -6,6 +6,26 @@
 .file-browser>nav h3:first-child{border:none;margin-top:0;padding-top:3px}
 .file-browser>nav a{display:flex;align-items:center;min-width:0;gap:8px;padding:4px 7px;min-height:var(--fs-row);font-weight:500;font-size:13px;line-height:1.35}
 .file-browser>nav a span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-browser>nav a.fs-drive{padding:8px;gap:10px}
+.fs-drive span>*{display:block;overflow:hidden;text-overflow:ellipsis}
+.fs-drive small{font-size:12px;color:var(--soft);font-weight:500;margin-top:4px}
+.fs-drive b{font-size:14px;font-weight:650}
+.fs-capacity{display:flex;align-items:center;flex-wrap:wrap;flex:none;gap:10px clamp(16px,3cqi,46px);margin-bottom:14px;padding:12px 16px;background:var(--raised);border-radius:10px}
+.fs-capacity strong{display:block;font:600 16px/1.4 var(--font);color:var(--text);overflow-wrap:anywhere}
+.fs-capacity strong code{font:500 13px var(--mono);color:var(--soft);margin-left:4px}
+.fs-capacity small,.fs-runtime span{font-size:12px;color:var(--soft)}
+.fs-capacity .fs-dial{display:grid;place-items:center;flex:none;width:50px;height:50px;border-radius:50%;background:conic-gradient(var(--accent) var(--angle),var(--line) 0);margin-right:calc(10px - clamp(16px,3cqi,46px))}
+.fs-dial svg{width:42px;height:42px;border-radius:50%;padding:7px;background:var(--panel)}
+.fs-runtime{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 12px;max-width:38%;text-align:left;margin-left:auto;background:none;border:0;color:var(--accent);padding:5px;border-radius:6px;cursor:pointer}
+.fs-runtime svg{grid-column:2;grid-row:1/3}
+.fs-runtime:hover{background:var(--selected)}
+.fs-runtime code{font:600 13px var(--mono);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@container(max-width:680px){
+ .fs-capacity{gap:8px 15px;padding:10px}
+ .fs-capacity strong{font-size:14px}
+ .fs-capacity .fs-dial{display:none}
+ .fs-runtime{max-width:100%;margin-left:0;padding:0}
+}
 .fs-host>a:first-child{font-size:14px;font-weight:650;padding:8px;color:var(--control);background:var(--panel);border:1px solid var(--line);margin-bottom:7px}
 .fs-host>a code{margin-left:auto}
 .fs-host>a:first-child[aria-current]{background:var(--selected);color:var(--selected-ink);border-color:transparent}
@@ -38,7 +58,7 @@
 .fs-switch{gap:1px;padding:2px;background:var(--muted-surface);border:1px solid var(--line);border-radius:8px;margin-inline-start:6px}
 .fs-switch .fs-icon{height:28px;width:34px;border-radius:5px}
 .fs-switch .fs-icon[aria-pressed=true]{background:var(--panel);box-shadow:0 1px 4px #08162523;color:var(--accent)}
-.fs-results,.file-browser .file-scroll{min-height:255px;max-height:max(300px,calc(100dvh - 370px));flex:1 1 auto;overflow:auto;border-block:1px solid var(--line);scrollbar-width:thin}
+.fs-results,.file-browser .file-scroll{min-height:0;flex:1 1 auto;overflow:auto;border-block:1px solid var(--line);scrollbar-width:thin}
 .fs-node{position:relative;min-width:0;color:var(--soft);font-size:13px}
 .fs-node:hover,.fs-node:focus-within{background:var(--raised)}
 .fs-node.fs-active{background:var(--selected);color:var(--accent)}
@@ -66,6 +86,42 @@
 .file-browser .file-scroll td div .file-action{padding:4px;min-width:29px;min-height:29px}
 .file-browser .file-scroll .file-action span{display:none}
 .file-browser .file-scroll .fs-art{width:26px;height:24px}
+/* Size the desktop explorer to the space between the toolbar and window edge.
+   The directory tree and the listing scroll independently of their controls. */
+@media(min-width:771px){
+ .stage[data-page=explorer]:has(.file-browser){display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);height:100dvh;min-height:560px}
+ .stage[data-page=explorer] main:has(.file-browser){margin:0;max-width:none;min-height:0;display:flex;flex-direction:column;padding:clamp(14px,2.2vh,26px) clamp(18px,2.1vw,44px) clamp(14px,2vh,25px)}
+ .stage[data-page=explorer] main>.pagehead{margin-bottom:clamp(12px,1.7vh,20px)}
+ .stage main .file-browser{flex:1;min-height:0;margin:0;grid-template-columns:clamp(175px,16%,245px) minmax(0,1fr);grid-template-rows:minmax(0,1fr)}
+ .stage main .file-browser>nav{max-height:none;min-height:0;border-inline-end:1px solid var(--line);border-bottom:0}
+ .file-browser .file-body{min-height:0}
+ .file-body>:is(.file-commands,.file-crumbs,.fs-parts,.file-status){flex-shrink:0}
+ .stage main .file-browser :is(.fs-results,.file-scroll){flex:1 1 0;max-height:none}
+ .file-browser .fs-results:has(>.fs-empty:only-child){display:grid;grid-template-columns:1fr;align-content:center}
+}
+.file-browser .file-scroll{display:flex;flex-direction:column}
+.file-browser .file-scroll table{flex:none;table-layout:fixed}
+.file-browser .file-scroll th:nth-child(2){width:clamp(172px,22cqi,304px)}
+.file-browser .file-scroll th:nth-child(3){width:clamp(88px,12cqi,164px)}
+.file-browser .file-scroll th:last-child{width:clamp(164px,16cqi,220px)}
+.file-browser .file-scroll :is(th,td):nth-child(3){text-align:left}
+.file-browser .file-scroll td:first-child span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.file-browser .file-scroll [data-file-empty]:not([hidden]){flex:1;display:grid;place-items:center;padding:18px 10px}
+.fs-empty-content{display:grid;justify-items:center;gap:9px;color:var(--soft);line-height:1.6}
+.fs-empty-content strong{color:var(--text);font-size:16px;font-weight:600}
+.fs-empty-content>.fs-illustration{width:clamp(112px,16vh,166px)}
+.fs-empty-content>svg:not(.fs-illustration){width:36px;height:36px}
+.file-scroll .fs-empty-content button{display:inline-flex;align-items:center;gap:7px;color:var(--accent);font-size:14px;padding:6px 12px;border-radius:7px}
+.file-scroll .fs-empty-content button:hover{background:var(--selected);text-decoration:none}
+@container(max-width:630px){
+ .file-browser .file-scroll th:last-child{width:150px}
+}
+@container(max-width:450px){
+ .file-browser .file-scroll th:last-child{width:135px}
+}
+@media(max-height:655px){
+ .fs-empty-content>.fs-illustration{width:84px}
+}
 @container(max-width:830px){
  .fs-results[data-layout=details] :is(.fs-node,.fs-columns){grid-template-columns:minmax(0,1fr) 96px 146px 76px 30px}
  .fs-results[data-layout=details] :is(.fs-node,.fs-columns)>:nth-child(2){display:none}
@@ -86,8 +142,11 @@
  .file-browser>nav{display:flex;flex-wrap:nowrap;overflow-x:auto;padding:7px;gap:7px}
  .file-browser>nav h3,.file-browser>nav a+h3,.fs-roots{display:none}
  .file-browser>nav a{flex:none}
+ .file-browser>nav a.fs-drive{padding:4px 7px}
+ .fs-drive small{margin-top:0}
+ .fs-drive svg{width:26px}
  .fs-host>a:first-child{margin-bottom:0;padding-block:4px}
  .file-browser .file-body{padding:10px}
- .fs-results,.file-browser .file-scroll{max-height:max(350px,calc(100dvh - 370px))}
+ .fs-results,.file-browser .file-scroll{min-height:clamp(250px,calc(100dvh - 360px),620px);max-height:max(350px,calc(100dvh - 370px))}
 }
 @media(hover:none){.fs-results[data-layout=icons] .fs-icon{opacity:1;color:var(--soft)}}
