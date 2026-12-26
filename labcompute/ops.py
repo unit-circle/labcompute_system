@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 
 import ctypes
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import platform
 import re
 import shutil
 import socket
+import stat
 import subprocess
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -46,6 +48,8 @@ def audit(request,user,operation,target):
         role=db.execute('SELECT role FROM users WHERE id=? AND enabled=1',(user['id'],)).fetchone()
         if not role or role[0] not in ('owner','admin'):
             raise HTTPException(403,'Your administrator privileges are no longer active.')
+        if operation.startswith('power.') and operation.endswith('.requested') and role[0] != 'owner':
+            raise HTTPException(403,'Only the workspace owner can shut down or reboot the host.')
         db.execute("INSERT INTO audit_core(created,actor,action,target) VALUES(strftime('%s','now'),?,?,?)",
                    (user['id'],operation,target))
 
@@ -422,12 +426,124 @@ def workspace_status(request: Request):
               'ssh_notebooks': bool(compute.notebooks.available),
               'slurm': bool(compute.slurm.available),
               'hub': bool(compute.hub.available)}
-    if user['role'] == 'owner':
+    if user['role'] == 'owner' and store.personal_access(user['id']):
+        result['system_files'] = _system_browser_available()
         result['personal'] = _personal_workspace()
         if result['personal'] and os.getenv('LABCOMPUTE_PERSONAL_FILES') == '1':
             from .core import PERSONAL_AREAS
             result['personal']['file_areas'] = [key for key in PERSONAL_AREAS if key in result['personal']['folders']]
     return result
+
+
+def _system_browser_available():
+    return (os.getenv('LABCOMPUTE_SYSTEM_FILES') == '1' and platform.system() == 'Linux'
+            and hasattr(os, 'O_NOFOLLOW') and os.scandir in os.supports_fd)
+
+
+@contextmanager
+def _system_directory(path):
+    """Walk one directory at a time. Never follow user-controlled links or open files."""
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+    fd = os.open('/', flags | (os.O_PATH if path.parts[1:] else os.O_RDONLY))
+    try:
+        for index, part in enumerate(path.parts[1:], 1):
+            access = os.O_RDONLY if index == len(path.parts) - 1 else os.O_PATH
+            child = os.open(part, flags | access, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _system_page(directory, after, query, hidden, folders, allowed_names=None):
+    # Keep at most one page of names in memory, even on large dataset volumes.
+    needle = query.casefold()
+
+    def candidates(items):
+        for entry in items:
+            name = entry.name
+            if allowed_names is not None and name not in allowed_names:
+                continue
+            if name <= after or (not hidden and name.startswith('.')) or needle not in name.casefold():
+                continue
+            try:
+                name.encode('utf-8')
+            except UnicodeEncodeError:
+                continue
+            if folders:
+                try:
+                    if not entry.is_dir(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+            yield name, entry
+
+    with os.scandir(directory) as items:
+        page = heapq.nsmallest(501, candidates(items))
+        rows = []
+        for name, entry in page[:500]:
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                rows.append(dict(name=name, kind='unknown', mode=None, size=None, mtime=None))
+                continue
+            mode = info.st_mode
+            kind = ('folder' if stat.S_ISDIR(mode) else 'file' if stat.S_ISREG(mode) else
+                    'link' if stat.S_ISLNK(mode) else 'special')
+            rows.append(dict(name=name, kind=kind, mode=stat.filemode(mode),
+                             size=info.st_size if kind == 'file' else None, mtime=info.st_mtime))
+    return {'entries': rows, 'next': page[499][0] if len(page) > 500 else None}
+
+
+def _workspace_directory(store, requested, uid):
+    # The configured display alias was verified against homes when Core started.
+    # Translate it to the canonical store path without following filesystem links.
+    target = requested
+    if requested.is_relative_to(store.display_homes):
+        target = store.homes / requested.relative_to(store.display_homes)
+    if not target.is_relative_to(store.root):
+        return target, None
+    allowed = {store.root: {store.homes.name, store.libraries.name},
+               store.homes: {uid}, store.libraries: {'shared'}}
+    if target in allowed:
+        return target, allowed[target]
+    if target.is_relative_to(store.homes / uid) or target.is_relative_to(store.libraries / 'shared'):
+        return target, None
+    raise HTTPException(403, 'Protected workspace directory.')
+
+
+@router.get('/ops/directories')
+def system_directories(request: Request, path: str = '/', after: str = '', q: str = '',
+                       hidden: bool = True, folders: bool = False):
+    """Read-only host metadata. Existing project and personal file APIs remain scoped."""
+    user = manager(request)
+    store = core(request)
+    if user['role'] != 'owner' or not store.personal_access(user['id']):
+        raise HTTPException(403, 'Host directories require the bound workspace owner.')
+    if not _system_browser_available():
+        raise HTTPException(404, 'Host directory browser unavailable.')
+    if (not path.startswith('/') or '\0' in path or '..' in path.split('/') or
+            len(path.encode()) > 4096 or len(q) > 255 or len(after) > 255):
+        raise HTTPException(422, 'Invalid absolute directory path.')
+    requested = Path('/' + path.lstrip('/'))
+    target, allowed = _workspace_directory(store, requested, user['id'])
+    try:
+        with _system_directory(target) as directory:
+            page = _system_page(directory, after, q, hidden, folders, allowed)
+    except (FileNotFoundError, NotADirectoryError):
+        raise HTTPException(404, 'Directory unavailable or symbolic link.') from None
+    except PermissionError:
+        raise HTTPException(403, 'Directory access denied.') from None
+    except OSError:
+        raise HTTPException(400, 'Unable to list this directory.') from None
+    if store.display_homes.parent == requested and store.display_homes != store.homes:
+        for entry in page['entries']:
+            if entry['name'] == store.display_homes.name and entry['kind'] == 'link':
+                entry['kind'] = 'folder'
+    return {'path': str(requested), **page}
 
 
 @router.get('/ops/performance')
@@ -465,7 +581,8 @@ def summary(request:Request):
     with closing(core(request).connect()) as db:
         history=[dict(r) for r in db.execute("""SELECT seq,created,actor,action,target FROM audit_core
                  WHERE action LIKE 'service.%' OR action LIKE 'container.%' OR action LIKE 'power.%'
-                 OR action IN ('account.create','account.role','account.enable','account.disable','account.delete')
+                 OR action IN ('account.create','account.role','account.enable','account.disable','account.delete',
+                               'account.transfer','account.transfer.failed','personal.bind')
                  ORDER BY seq DESC LIMIT 50""")]
     return {'power_telemetry':power_snapshot(),'audit':history,'node':node_info(core(request).homes),'services':services,'containers':containers,
             'images':managed_images(containers,available),

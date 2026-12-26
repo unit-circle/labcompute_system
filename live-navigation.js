@@ -1,7 +1,15 @@
 import {t,esc,hashLink,btn,title,canManageLab,roleName} from './live-base.js';
-import {prefs} from './appearance.js';
+import {prefs,typefaces} from './appearance.js';
+import {updatePanel} from './live-updates.js';
 
 const paths={
+ list:'M3 5h2m4 0h12M3 12h2m4 0h12M3 19h2m4 0h12',
+ key:'M14 12a5 5 0 1 0-3-3l-8 8v4h4v-3h3v-3z M17 7h.1',
+ code:'M7 6l-5 6 5 6M17 6l5 6-5 6M14 3l-4 18',
+ updates:'M4 10a8 8 0 0 1 14-3l2 2 M20 4v5h-5 M20 14a8 8 0 0 1-14 3l-2-2 M4 20v-5h5',
+ search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6',
+ arrow:'M5 12h14m-6-6 6 6-6 6',
+ notebook:'M6 3h14v18H6z M3 7h5 M3 12h5 M3 17h5 M11 8h5',
  home:'M3 3h7v8H3z M14 3h7v5h-7z M3 15h7v6H3z M14 12h7v9h-7z',
  explorer:'M3 5h7l2 3h9v12H3z M3 11h18 M7 15h5',
  projects:'M3 6a2 2 0 0 1 2-2h5l2 3h8a1 1 0 0 1 1 1v11H3z M3 10h18',
@@ -25,6 +33,7 @@ const paths={
 export const pageIcon=view=>'<svg class="work-icon" width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[view]+'"/></svg>';
 
 export const pages={
+ updates:['应用更新','App updates'],
  home:['仪表盘','Dashboard'],explorer:['文件资源管理器','File explorer'],projects:['我的项目','My projects'],sessions:['任务与 Jupyter','Jobs & Jupyter'],resources:['计算资源','Compute resources'],gallery:['项目图片库','Project images'],
  packages:['公共软件库','Package library'],runtimes:['解释器与依赖','Interpreters'],downloads:['我的下载','My downloads'],
  workspace:['运行环境','Runtime overview'],host:['主机概况','Host overview'],ops:['性能监控','Performance'],storage:['磁盘与存储','Storage'],network:['主机网络','Host network'],power:['电源','Power'],services:['服务与容器','Services & containers'],
@@ -36,13 +45,14 @@ const groups=[
  ['library','软件与环境','Software',['packages','runtimes','downloads']],
  ['server','服务器管理','Server management',['host','workspace','ops','storage','network','services','power']],
  ['lab','实验室管理','Lab management',['accounts','invitation','audit']],
- ['preferences','个人设置','Preferences',['profile','settings','personalai','appearance']]
+ ['preferences','个人设置','Preferences',['profile','settings','personalai','appearance','updates']]
 ];
 const groupKey=view=>groups.find(group=>group[3].includes(view))?.[0];
 export function inMenu(view,user){
- return allowed(view,user)&&(!['personalai','settings'].includes(view)||desktopClient());
+ return allowed(view,user)&&(!['personalai','settings','updates'].includes(view)||desktopClient());
 }
 export function allowed(view,user){
+ if(view==='updates')return desktopClient();
  if(view==='invitation')return user.role==='owner';
  return !['server','lab'].includes(groupKey(view))||canManageLab(user);
 }
@@ -57,36 +67,51 @@ const nav=(view,active)=>{
 function treeGroup(group,active,user){
  const [key,zh,en,children]=group,items=children.filter(v=>inMenu(v,user)||(v===active&&allowed(v,user)));if(!items.length)return '';
  let open=items.includes(active);
- try{const saved=sessionStorage.getItem('labcompute.tree.'+user.id+'.'+key);if(!open)open=saved===null?key==='work':saved==='open'}catch{}
+ try{const saved=sessionStorage.getItem('labcompute.tree.'+user.id+'.'+key);if(!open)open=saved===null?(key==='work'||key==='server'):saved==='open'}catch{}
  return '<details data-tree-group="'+key+'" '+(open?'open':'')+'><summary>'+esc(t(zh,en))+'</summary><div>'+items.map(v=>nav(v,active)).join('')+'</div></details>';
 }
 export function navigation(active,user){
  return '<nav class="workspace-tree" aria-label="'+t('工作区导航','Workspace navigation')+'">'+nav('home',active)+groups.map(g=>treeGroup(g,active,user)).join('')+'</nav>';
 }
 export function desktopClient(){return Boolean(window.chrome?.webview&&navigator.userAgent.includes('LabComputeDesktop'))}
+function fontChooser(){
+ const choices=Object.entries(typefaces).map(([id,label])=>
+   '<label data-typeface="'+id+'"><input type="radio" name="typeface" data-change="typeface" value="'+id+'"'+
+   (prefs.typeface===id?' checked':'')+'><span>'+t(...label)+'</span>'+
+   '<b aria-hidden="true">'+t('项目概览','Projects')+'</b>'+
+   '<small aria-hidden="true">GPU 01 · 32 GiB</small></label>').join('');
+ return '<fieldset class="font-chooser"><legend>'+t('界面字体','Interface font')+'</legend>'+
+   '<div>'+choices+'</div><p>'+t('选择后立即生效，仅保存在本机。缺少字体时使用系统替代字体。','Applies immediately on this device. Missing fonts use a local fallback.')+'</p></fieldset>';
+}
 export function settingsView(view,user){
  const desktop=desktopClient();
- const row=(label,value,button)=>'<div class="setting-row"><div><strong>'+label+'</strong>'+(value?'<p>'+value+'</p>':'')+'</div>'+button+'</div>';
+ const row=(label,value,button,icon)=>'<div class="setting-row">'+(icon?pageIcon(icon):'')+'<div><strong>'+label+'</strong>'+(value?'<p>'+value+'</p>':'')+'</div>'+button+'</div>';
  const action=(kind,label)=>btn('desktop-'+kind,label);
  let body='';
- if(view==='profile'){
-   body=row(t('登录账号','Username'),esc(user.id),'<span class="live-pill">'+roleName(user.role)+'</span>')+
-     row(t('登录密码','Password'),t('修改后需要重新登录。','Sign in again after changing your password.'),btn('password',t('修改密码','Change password')))+
-     row(t('当前会话','Current session'),esc(user.label||user.id),btn('logout',t('退出登录','Sign out')));
+ if(view==='updates'){
+   body=updatePanel();
+ }else if(view==='profile'){
+   const initials=Array.from(user.label||user.id).slice(0,2).join('').toUpperCase();
+   body='<div class="profile-summary"><span aria-hidden="true">'+esc(initials)+'</span><div><h2>'+esc(user.label||user.id)+'</h2><p>'+t('登录账号','Username')+' · '+esc(user.id)+'</p></div><b>'+roleName(user.role)+'</b></div>'+
+     row(t('登录密码','Password'),t('修改后需要重新登录。','Sign in again after changing your password.'),btn('password',t('修改密码','Change password')),'key')+
+     row(t('当前会话','Current session'),desktop?t('Windows 桌面端','Windows desktop'):t('浏览器','Web browser'),btn('logout',t('退出登录','Sign out')),'workspace');
  }else if(view==='appearance'){
-   body=row(t('外观','Appearance'),prefs.theme==='dark'?t('深色','Dark'):t('浅色','Light'),btn('theme',t('切换外观','Switch theme')))+row(t('显示语言','Language'),prefs.lang==='zh'?'中文':'English',btn('language',t('切换语言','Switch language')));
-   if(desktop)body+=row(t('全屏显示','Fullscreen'),'F11',action('fullscreen',t('切换全屏','Toggle fullscreen')));
+   const choice=(key,items)=>items.map(([value,label])=>'<button type="button" class="pref-choice" data-action="'+key+'" data-value="'+value+'" aria-pressed="'+(prefs[key==='theme'?'theme':'lang']===value)+'">'+
+     (key==='theme'?'<i class="sample-'+value+'" aria-hidden="true"></i>':'')+label+'</button>').join('');
+   body='<div class="pref-choices"><fieldset><legend>'+t('外观','Appearance')+'</legend>'+choice('theme',[['light',t('浅色','Light')],['dark',t('深色','Dark')]])+'</fieldset>'+
+     '<fieldset><legend>'+t('显示语言','Language')+'</legend>'+choice('language',[['zh','简体中文'],['en','English']])+'</fieldset></div>'+fontChooser();
+   if(desktop)body+=row(t('全屏显示','Fullscreen'),'F11',action('fullscreen',t('切换全屏','Toggle fullscreen')),'workspace');
  }else if(!desktop){
    const info=view==='personalai'?t('在 Windows 桌面端打开“个人设置 → 个人 AI 补全”，选择模型并测试连接。','Open Preferences → Personal AI completion in the Windows desktop app to select and test a model.'):t('在 Windows 桌面端打开“个人设置 → 连接与代理”，可以导入连接文件或切换服务器。','Open Preferences → Connection & proxy in the Windows desktop app to import an invitation or change servers.');
    body='<p>'+info+'</p>';
  }else if(view==='personalai'){body='<div data-ai-panel role="region"><span role="status">'+t('正在读取本机设置…','Loading local settings…')+'</span></div>'}
  else{
    body='<div class="net-panel" data-network><span role="status"></span><button type="button" class="btn" hidden>'+t('重试','Retry')+'</button><form hidden novalidate></form></div>'+
-     row(t('实验室连接文件','Lab connection file'),'.labconnect',action('import',t('导入文件','Import file')))+
-     row(t('当前工作区','Current workspace'),'',action('switch',t('切换服务器','Switch server')))+
-     row(t('桌面应用','Desktop application'),'','<div class="actions">'+btn('refresh-app',t('重新加载','Reload'))+action('exit',t('退出应用','Quit application'))+'</div>');
+     row(t('实验室连接文件','Lab connection file'),'.labconnect',action('import',t('导入文件','Import file')),'invitation')+
+     row(t('当前工作区','Current workspace'),'',action('switch',t('切换服务器','Switch server')),'host')+
+     row(t('桌面应用','Desktop application'),'','<div class="actions"><a class="btn" href="#updates">'+t('应用更新','App updates')+'</a>'+btn('refresh-app',t('重新加载','Reload'))+action('exit',t('退出应用','Quit application'))+'</div>','workspace');
  }
- const menu=groups.find(g=>g[0]==='preferences')[3].filter(key=>key===view||inMenu(key,user)).map(key=>'<a href="'+hashLink(key)+'" '+(key===view?'class="current" aria-current="page"':'')+'>'+esc(t(...pages[key]))+'</a>').join('');
+ const menu=groups.find(g=>g[0]==='preferences')[3].filter(key=>key===view||inMenu(key,user)).map(key=>'<a href="'+hashLink(key)+'" '+(key===view?'class="current" aria-current="page"':'')+'>'+pageIcon(key)+esc(t(...pages[key]))+'</a>').join('');
  return title(groupName(view))+'<nav class="tabs preferences-tabs" aria-label="'+groupName(view)+'">'+menu+'</nav>'+'<section class="live-card settings-panel">'+body+'</section>';
 }
 
@@ -102,7 +127,7 @@ function networkForm(){
  ];
  const port=(key,label)=>'<label class="field"><span>'+label+'</span><input name="'+key+'" type="number" min="1" max="65535" step="1" required inputmode="numeric"></label>';
  return '<fieldset class="net-modes"><legend>'+t('SSH 连接模式','SSH connection mode')+'</legend>'+
-   modes.map(([id,name,hint])=>'<label><input type="radio" name="Mode" value="'+id+'"><span><strong>'+name+'</strong><small>'+hint+'</small></span></label>').join('')+'</fieldset>'+
+   modes.map(([id,name,hint])=>'<label><input type="radio" name="Mode" value="'+id+'"><span><strong>'+pageIcon(({direct:'workspace',reverse:'network',local:'host',both:'invitation'})[id])+name+'</strong><small>'+hint+'</small></span></label>').join('')+'</fieldset>'+
    '<div data-net-reverse class="net-fields"><label class="field"><span>'+t('本机代理协议','Local proxy protocol')+'</span><select name="Protocol"><option value="http">HTTP / Mixed</option><option value="socks5h">SOCKS5</option></select></label>'+
    port('ProxyPort',t('本机代理端口','Local proxy port'))+port('ProjectPort',t('项目内代理端口','Project proxy port'))+'</div>'+
    '<div data-net-local class="net-fields">'+port('BrowserPort',t('本机浏览器端口','Local browser port'))+port('ServicePort',t('项目服务端口','Project service port'))+'</div>'+

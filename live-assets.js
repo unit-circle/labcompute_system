@@ -2,6 +2,7 @@ import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,emp
 import {computeAction} from './live-compute.js';
 import {builtinGallery,coverPicker,selectedCover,updateCoverPicker} from './live-project-covers.js';
 import {packageMark} from './package-marks.js';
+import {downloadsView} from './live-transfers.js';
 
 const shared=()=>t('整机公共库','Server-wide library');
 const privateScope=()=>t('我的项目','My project');
@@ -20,87 +21,378 @@ function searchText(name,details){
 }
 function searchField(key){
   const label=t('搜索包名、别名或版本','Search name, alias or version');
-  return '<label class="catalog-search"><span aria-hidden="true">⌕</span><input type="search" data-filter="'+key+'" aria-label="'+label+'" placeholder="'+label+' · torch, PyTorch…"><kbd>/</kbd></label>';
+  return '<label class="catalog-search"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="7.5"/><path d="M16 16l5 5"/></svg><input type="search" data-filter="'+key+'" aria-label="'+label+'" title="'+label+'" placeholder="'+t('搜索软件包','Find a package')+'"></label>';
 }
-function pager(key){
-  return '<div class="catalog-pages" data-pager="'+key+'"><span role="status"></span><div>'+btn('catalog-prev',t('上一页','Previous'),key)+btn('catalog-next',t('下一页','Next'),key)+'</div></div>';
+const downloadIcon='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5 M4 16v5h16v-5"/></svg>';
+const deleteIcon='<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18 M6 6l1 15h10l1-15 M9 6V3h6v3 M10 10v7m4-7v7"/></svg>';
+// Categories are a browsing aid only. Package compatibility is checked by the server.
+const categories=[
+  ['ai','机器学习','Machine learning',/^(torch|pytorch|tensorflow|tensorboard|jax|keras|triton|nvidia-|scikit-learn|sklearn|xgboost|lightgbm|accelerate|transformers|tokenizers|safetensors|huggingface|diffusers|onnx|openai|langchain|llama|peft|gym|stable-baselines|ultralytics|timm)/],
+  ['vision','视觉与绘图','Vision & plots',/^(opencv|pillow|pil$|seaborn|matplotlib|plotly|bokeh|imageio|scikit-image|open3d|pyvista|vtk|albumentations|cairosvg|contourpy|fonttools|cycler)/],
+  ['data','科学计算','Scientific',/^(numpy|pandas|scipy|h5py|sympy|polars|pyarrow|networkx|numba|statsmodels|mpmath|dask|xarray|llvmlite|cupy|einops|numexpr|openpyxl|pybullet|mujoco|robotics|casadi)/],
+  ['dev','开发工具','Development',/^(pip|setuptools|wheel|packaging|pytest|jupyter|ipython|ipykernel|notebook|debugpy|jedi|black|ruff|mypy|virtualenv|uv$|tqdm|rich|click|typer|cython|build|sphinx|pygments|poetry|cmake|ninja)/],
+  ['web','网络与服务','Web & APIs',/^(requests|http|fastapi|flask|django|starlette|uvicorn|websocket|aiohttp|urllib|certifi|idna|beautifulsoup|pydantic|tornado|jinja|sqlalchemy|grpc|redis|gunicorn|werkzeug)/],
+  ['other','其他','Other',/.*/]
+];
+const categoryFor=name=>categories.find(c=>c[3].test(name.toLowerCase().replaceAll('_','-')))[0];
+const indexOf=name=>/^[a-z]/i.test(name)?name[0].toUpperCase():'#';
+const normalizeName=name=>name.toLowerCase().replace(/[-_.]+/g,'-');
+const categoryLabel=key=>{const [,zh,en]=categories.find(c=>c[0]===key);return t(zh,en)};
+const catalogState=new WeakMap();
+const icons={
+  all:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  ai:'M12 3 4 8v8l8 5 8-5V8zM4 8l8 5 8-5M12 13v8M12 3v5m-4 8 4-3 4 3',
+  vision:'M3 7V4h4m10 0h4v3M3 17v3h4m10 0h4v-3M5 12q7-10 14 0-7 10-14 0ZM14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  data:'M3 4v16h18M6 15l4-6 4 4 6-9M16 4h4v4',
+  dev:'m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16',
+  web:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',
+  other:'M12 2 3 7l9 5 9-5zM3 12l9 5 9-5M3 17l9 5 9-5',
+  compare:'M3 8h18l-5-5M21 16H3l5 5',
+  chevron:'m6 9 6 6 6-6',
+  compact:'M3 5h7M3 12h7M3 19h7M14 5h7M14 12h7M14 19h7',
+  details:'M3 5h18M3 12h18M3 19h18'
+};
+const pict=key=>'<svg class="pkg-symbol" aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[key]+'"/></svg>';
+const logo=name=>{const mark=packageMark(name);return mark.includes('package-brand')?mark:''};
+function buildTarget(torch){
+  if(torch?.status==='cuda'&&torch.cuda)return 'CUDA '+torch.cuda;
+  return ({cpu:'CPU',rocm:'ROCm',no_cuda:t('无 CUDA','No CUDA')})[torch?.status]||'';
+}
+function dependencyLinks(packages,torch){
+  const names=new Map(packages.map(p=>[normalizeName(p.name),p]));
+  const preferred=[
+    ['PyTorch','torch','pytorch'],['NumPy','numpy'],['pandas','pandas'],
+    ['OpenCV','opencv-python','opencv-python-headless','opencv-contrib-python','opencv-contrib-python-headless','opencv'],
+    ['Jupyter','jupyterlab','jupyter'],['SciPy','scipy'],['Matplotlib','matplotlib']
+  ];
+  const links=preferred.flatMap(([label,...ids])=>{
+    const pkg=ids.map(id=>names.get(id)).find(Boolean);if(!pkg)return [];
+    const target=label==='PyTorch'?buildTarget(torch):'';
+    return ['<button type="button" data-pin="'+esc(pkg.name)+'" aria-pressed="false">'+logo(pkg.name)+
+      '<span><strong>'+label+'</strong><small>'+esc(pkg.version+(target?' · '+target:''))+'</small></span></button>'];
+  }).slice(0,5);
+  return links.length?'<div class="pkg-pins" role="group" aria-label="'+t('定位常用包','Find a common package')+'">'+links.join('')+'</div>':'';
+}
+function toolbar(key,options=''){
+  const density=(value,label)=>'<button type="button" data-density="'+value+'" aria-label="'+label+'" title="'+label+'" aria-pressed="'+(value==='compact')+'">'+pict(value)+'</button>';
+  return '<div class="pkg-tools">'+options+searchField(key)+
+    '<button type="button" data-clear hidden>'+t('重置','Reset')+'</button><span role="status" data-total></span>'+
+    '<div class="pkg-density" role="group" aria-label="'+t('列表视图','List view')+'">'+density('compact',t('双列紧凑','Compact columns'))+density('details',t('详细列表','Detailed list'))+'</div></div>';
+}
+function noMatches(key){
+  return '<p class="pkg-empty" hidden data-none="'+key+'">'+t('没有匹配的软件包。','No matching packages.')+'</p>';
+}
+function kindMenu(names){
+  const counts=new Map();
+  for(const name of names){
+    const group=categoryFor(name);
+    counts.set(group,(counts.get(group)||0)+1);
+  }
+  const choice=(key,label,count)=>'<button type="button" data-category="'+key+'" aria-pressed="'+(!key)+'">'+
+    pict(key||'all')+'<span>'+esc(label)+'</span><small>'+count+'</small></button>';
+  const choices=[['',t('全部软件包','All packages')],...categories.filter(c=>counts.has(c[0])).map(c=>[c[0],t(c[1],c[2])+' · '+counts.get(c[0])])];
+  return select('catalog-kind',choices,'','data-kind-picker aria-label="'+t('按用途筛选','Filter by use')+'"')+
+    '<div class="pkg-groups" role="group" aria-label="'+t('按用途筛选','Filter by use')+'">'+
+    choice('',t('全部软件包','All packages'),names.length)+categories.map(([id,zh,en])=>counts.has(id)?choice(id,t(zh,en),counts.get(id)):'').join('')+'</div>';
+}
+function initialMenu(names){
+  if(names.length<=24)return '';
+  const chars=[...new Set(names.map(indexOf))].sort();
+  const label=t('首字母','Initial');
+  return select('catalog-initial',[['',label],...chars.map(c=>[c,c])],'','data-initial aria-label="'+label+'"');
+}
+function wheelInfo(p){
+  if(!p.filename.endsWith('.whl'))return t('源码包','Source');
+  const [tag,abi,platform]=p.filename.slice(0,-4).split('-').slice(-3);
+  if(!tag||!platform)return 'Wheel';
+  const py=tag.replace(/^cp(\d)(\d+)$/,'CPython $1.$2').replace(/^py3$/,'Python 3');
+  return [py,abi==='abi3'?'abi3':'',platform==='any'?t('通用','Universal'):platform.replace(/^manylinux[^_]*(?:_\d+_\d+)?_/,'Linux ')].filter(Boolean).join(' · ');
+}
+function closeBuild(state){
+  if(!state.current)return;
+  state.current.querySelector('[data-inspect]').setAttribute('aria-expanded','false');
+  state.pane.remove();
+  state.current=null;
+}
+function showBuild(state,row,build){
+  const {canSelect,admin}=state,items=state.available.get(row);
+  const p=items.find(item=>item.id===build)||items.find(item=>item.selected)||items[0];
+  const scope=item=>item.scope==='shared'?t('公共库','Shared'):t('项目私有','Project');
+  const versions=items.map(item=>'<button type="button" data-build="'+esc(item.id)+'" aria-pressed="'+(item===p)+'">'+
+    '<strong>'+esc(item.version)+'</strong><small>'+esc(wheelInfo(item))+'</small><span>'+(item.selected?t('已选用','In use'):scope(item))+'</span></button>').join('');
+  const apply=p.selected?btn('pkg-remove',t('取消选用','Deselect'),p.id):canSelect?
+    btn('pkg-select',t('选用此版本','Use this version'),p.id,true,p.project_id?'data-private-project="'+esc(p.project_id)+'"':''):'';
+  const download='<a class="btn" href="'+esc(endpoint('/packages/'+encodeURIComponent(p.id)+'/download'))+'" download title="'+esc(p.filename)+'">'+downloadIcon+t('下载','Download')+'</a>';
+  const del=admin||p.scope==='project'?'<button type="button" class="btn" data-action="pkg-delete" data-id="'+esc(p.id)+'" data-filename="'+esc(p.filename)+'" aria-label="'+t('删除此版本','Delete this version')+'" title="'+t('删除此版本','Delete this version')+'">'+deleteIcon+'</button>':'';
+  if(state.current!==row){
+    closeBuild(state);state.current=row;
+    row.querySelector('[data-inspect]').setAttribute('aria-expanded','true');
+    state.pane=document.createElement('div');
+    state.pane.className='pkg-detail';
+    row.after(state.pane);
+  }
+  const pane=state.pane;
+  pane.innerHTML='<div class="pkg-builds"><strong>'+esc(p.name)+'</strong>'+versions+'</div><div class="pkg-file" data-archive="'+esc(p.id)+'">'+
+    '<code>'+esc(p.filename)+'</code><small>'+scope(p)+' · '+humanBytes(p.size)+'</small><div class="pkg-controls">'+apply+download+del+'</div></div>';
+  if(build)pane.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+  updateArchive(row,p);
+}
+function updateArchive(row,item){
+  row.querySelector('[data-version]').textContent=item.version;
+  row.querySelector('[data-tag]').textContent=wheelInfo(item);
+  row.querySelector('[data-size]').textContent=humanBytes(item.size);
+}
+function installedRows(list,base,other){
+  const grouped=new Map(base.map(item=>[normalizeName(item.name),{item}]));
+  for(const alt of other||[]){
+    const key=normalizeName(alt.name);
+    if(grouped.has(key))grouped.get(key).alt=alt;
+    else grouped.set(key,{alt});
+  }
+  const labels={base:t('基础解释器','Base interpreter'),selected:t('直接选用','Selected'),dependency:t('间接依赖','Dependency')};
+  const diffs={changed:t('版本不同','Version differs'),added:t('仅对比','Only B'),removed:t('仅当前','Only A'),same:t('版本相同','Same version')};
+  const counts={changed:0,added:0,removed:0,same:0};
+  const records=[...grouped.values()].map(({item,alt})=>{
+    const diff=!item?'added':!alt?'removed':item.version===alt.version?'same':'changed';
+    const {name}=item||alt;
+    const brand=logo(name);
+    const weight=other?['changed','added','removed','same'].indexOf(diff):item?.source==='selected'?0:1;
+    counts[diff]++;
+    return {name,item,alt,brand,diff,weight};
+  }).sort((a,b)=>a.weight-b.weight||Boolean(b.brand)-Boolean(a.brand)||a.name.localeCompare(b.name));
+  const project=list.closest('[data-env-panel]');
+  list.innerHTML=records.map(({name,item,alt,brand,diff})=>{
+    const group=categoryFor(name);
+    const label=other?diffs[diff]:project?(labels[item.source]||item.source||'—'):categoryLabel(group);
+    return '<div class="pkg-installed" data-kind="'+group+'" data-name="'+esc(name.toLowerCase())+'" data-search="'+
+      searchText(name,(item?.version||'')+' '+(alt?.version||''))+'" data-source="'+esc(item?.source||'')+'" data-result="'+(other?diff:'')+'">'+
+      '<strong>'+brand+esc(name)+'</strong><b>'+esc(item?.version??'—')+'</b>'+(other?'<b>'+esc(alt?.version??'—')+'</b>':'')+
+      '<span>'+esc(label)+'</span></div>';
+  }).join('');
+  const root=list.closest('.pkg-browser');
+  root.toggleAttribute('data-comparing',Boolean(other));
+  const options=root.querySelector('[data-diff-options]');
+  if(options)options.innerHTML=other?['',...Object.keys(diffs)].map(key=>'<button type="button" data-diff="'+key+'" aria-pressed="'+(!key)+'">'+
+    (diffs[key]||t('全部','All'))+' <small>'+(key?counts[key]:records.length)+'</small></button>').join(''):'';
+}
+async function compareRuntime(state,select){
+  const {list,root}=state,id=select.value,message=root.querySelector('[data-compare-status]');
+  state.request?.abort();
+  const request=state.request=new AbortController();
+  message.textContent=id?t('读取对比环境…','Reading comparison…'):'';
+  state.diff='';
+  installedRows(list,state.base,null);
+  state.rows=[...list.children];
+  filterCatalog('installed',0,true);
+  if(!id)return;
+  try{
+    const data=await api('/runtimes/'+encodeURIComponent(id)+'/packages',{signal:request.signal});
+    if(!root.isConnected||request.signal.aborted)return;
+    if(data.base_status!=='ready'||!Array.isArray(data.packages))throw Error();
+    installedRows(list,state.base,data.packages);
+    state.rows=[...list.children];
+    message.textContent=[data.python?'Python '+data.python:'',buildTarget(data.torch_build),data.packages.length+' '+t('个依赖','packages')].filter(Boolean).join(' · ');
+    filterCatalog('installed',0,true);
+  }catch{
+    if(request.signal.aborted||!root.isConnected)return;
+    message.textContent=t('无法读取对比环境，当前依赖列表已保留。','Comparison unavailable. Showing the current inventory.');
+    select.value='';
+  }
+}
+function setupCatalog(list,key){
+  const root=list.closest('.pkg-browser');
+  const state={root,list,category:'',diff:'',all:new Map(),available:new Map(),query:root.querySelector('[data-filter]'),
+    admin:list.hasAttribute('data-admin'),canSelect:list.hasAttribute('data-can-select')};
+  if(key==='packages'){
+    for(const row of list.children){
+      const items=JSON.parse(row.dataset.builds);
+      row.removeAttribute('data-builds');
+      for(const item of items)item.search=[item.name,aliases[item.name.toLowerCase()]||'',item.version,item.filename].join(' ').toLowerCase();
+      state.all.set(row,items);
+    }
+    const project=root.closest('[data-project-env]');
+    if(project)project.querySelector('[data-env-views]').onclick=e=>{
+      const button=e.target.closest('[data-env-view]');if(!button)return;
+      for(const b of project.querySelectorAll('[data-env-view]'))b.setAttribute('aria-pressed',String(b===button));
+      for(const panel of project.querySelectorAll('[data-env-panel]'))panel.hidden=panel.dataset.envPanel!==button.dataset.envView;
+    };
+  }else{
+    state.base=JSON.parse(list.dataset.inventory);
+    list.removeAttribute('data-inventory');
+    installedRows(list,state.base,null);
+    const compare=root.querySelector('[data-compare-runtime]');
+    if(compare)compare.onchange=()=>compareRuntime(state,compare);
+  }
+  state.rows=[...list.children];
+  state.selected=root.querySelector('[data-selected-only]');
+  state.initial=root.querySelector('[data-initial]');
+  state.source=root.querySelector('[data-source-filter]');
+  state.kind=root.querySelector('[data-kind-picker]');
+  if(state.kind)state.kind.onchange=()=>{
+    state.category=state.kind.value;
+    if(state.initial)state.initial.value='';
+    filterCatalog(key,0,true);
+  };
+  for(const el of [state.selected,state.initial,state.source])if(el)el.onchange=()=>filterCatalog(key,0,true);
+  root.addEventListener('click',event=>{
+    const b=event.target.closest('button');if(!b)return;
+    if(b.hasAttribute('data-density')){
+      root.dataset.layout=b.dataset.density;
+      for(const mode of root.querySelectorAll('[data-density]'))mode.setAttribute('aria-pressed',String(mode===b));
+      if(root.getBoundingClientRect().top<0)list.parentElement.scrollIntoView({block:'start',behavior:'instant'});
+      return;
+    }
+    if(b.hasAttribute('data-inspect')){
+      const row=b.closest('article');
+      if(row===state.current)closeBuild(state);
+      else showBuild(state,row);
+      return;
+    }
+    if(b.hasAttribute('data-build')){showBuild(state,state.current,b.dataset.build);return}
+    if(b.hasAttribute('data-pin')||b.hasAttribute('data-clear')){
+      state.query.value=b.dataset.pin&&state.query.value!==b.dataset.pin?b.dataset.pin:'';
+      state.category=state.diff='';
+      if(state.selected)state.selected.checked=false;
+      if(state.initial)state.initial.value='';
+      if(state.source)state.source.value='';
+      if(b.hasAttribute('data-clear'))state.query.focus();
+    }else if(b.hasAttribute('data-category')){
+      state.category=b.dataset.category;
+      if(state.initial)state.initial.value='';
+    }else if(b.hasAttribute('data-diff'))state.diff=b.dataset.diff;
+    else return;
+    filterCatalog(key,0,true);
+    if(key==='packages'&&b.hasAttribute('data-pin')&&state.query.value){
+      const first=list.querySelector('article:not([hidden])');
+      if(first)showBuild(state,first);
+    }
+  });
+  catalogState.set(list,state);
+  return state;
 }
 export function filterCatalog(key,offset=0,reset=false){
-  const list=document.getElementById(key+'-list'),input=document.querySelector('[data-filter="'+key+'"]'),bar=document.querySelector('[data-pager="'+key+'"]');
-  if(!list||!input||!bar)return;
-  const terms=input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const rows=[...list.children];
-  const matches=rows.filter(row=>terms.every(term=>row.dataset.search.includes(term)));
+  const list=document.getElementById(key+'-list');
+  if(!list)return;
+  const state=catalogState.get(list)||setupCatalog(list,key);
+  const {root,query,category,diff,rows,available}=state;
+  const terms=query.value.trim().toLowerCase().split(/\s+/).filter(Boolean),selected=state.selected?.checked;
+  const initial=state.initial?.value,source=state.source?.value;
   const rank=row=>{
-    if(!terms.length)return 0;
-    const name=row.dataset.name,alias=aliases[name]||'';
-    return [name,alias].includes(terms[0])?0:name.startsWith(terms[0])?1:2;
+    const name=row.dataset.name;
+    return name===terms[0]||aliases[name]?.split(' ').includes(terms[0])?0:name.startsWith(terms[0])?1:2;
   };
-  matches.sort((a,b)=>rank(a)-rank(b)||a.dataset.name.localeCompare(b.dataset.name));
-
-  const limit=12,pages=Math.max(1,Math.ceil(matches.length/limit));
-  const page=reset?0:Math.max(0,Math.min(pages-1,Number(list.dataset.page||0)+offset));
-  list.dataset.page=page;
-  const visible=new Set(matches.slice(page*limit,(page+1)*limit));
-  for(const row of rows)row.hidden=!visible.has(row);
-  list.prepend(...visible);
-  for(const row of visible){
-    const picker=row.querySelector('[data-change="archive-version"]');
-    if(!picker||!terms.length)continue;
-    const archives=[...row.querySelectorAll('[data-archive]')];
-    const relevant=archives.filter(item=>terms.every(term=>item.dataset.buildSearch.includes(term)));
-    if(relevant.length&&!relevant.some(item=>item.dataset.archive===picker.value)){
-      picker.value=relevant[0].dataset.archive;
-      for(const item of archives)item.hidden=item.dataset.archive!==picker.value;
+  const matches=[];
+  closeBuild(state);
+  for(const row of rows){
+    const d=row.dataset;
+    let ok=(!category||category===d.kind)&&(!diff||diff===d.result)&&(!source||source===d.source)&&
+      (!initial||initial===indexOf(d.name))&&terms.every(term=>d.search.includes(term));
+    if(ok&&key==='packages'){
+      const items=state.all.get(row);
+      const builds=terms.length||selected?items.filter(item=>(!selected||item.selected)&&terms.every(term=>item.search.includes(term))):items;
+      available.set(row,builds);
+      ok=builds.length>0;
+      if(ok&&(reset||terms.length))updateArchive(row,builds.find(item=>item.selected)||builds[0]);
     }
+    row.hidden=!ok;
+    if(ok)matches.push(row);
   }
-  bar.querySelector('span').textContent=(matches.length?(page*limit+1)+'–'+Math.min(matches.length,(page+1)*limit)+' / ':'')+matches.length+' '+t('个软件包','packages');
-  const buttons=bar.querySelectorAll('button');buttons[0].disabled=!page;buttons[1].disabled=page+1>=pages;
-  bar.querySelector('div').hidden=pages===1;
-  document.querySelector('[data-none="'+key+'"]').hidden=matches.length!==0;
+  if(terms.length){
+    matches.sort((a,b)=>rank(a)-rank(b));
+    list.prepend(...matches);
+  }else if(state.ranked)list.append(...rows);
+  state.ranked=terms.length>0;
+  for(const b of root.querySelectorAll('[data-category]'))b.setAttribute('aria-pressed',String(b.dataset.category===category));
+  if(state.kind)state.kind.value=category;
+  for(const b of root.querySelectorAll('[data-diff]'))b.setAttribute('aria-pressed',String(b.dataset.diff===diff));
+  for(const b of root.querySelectorAll('[data-pin]'))b.setAttribute('aria-pressed',String(b.dataset.pin===query.value&&!category&&!initial&&!source&&!diff));
+  root.querySelector('[data-total]').textContent=matches.length+' '+t('个软件包',matches.length===1?'package':'packages');
+  root.querySelector('[data-clear]').hidden=!(initial||terms.length||category||selected||source||diff);
+  root.querySelector('[data-none]').hidden=matches.length>0;
+  list.parentElement.hidden=!matches.length;
+  if(reset&&root.getBoundingClientRect().top<0){
+    (matches.length?list.parentElement:root.querySelector('[data-none]')).scrollIntoView({block:'start',behavior:'instant'});
+  }
 }
-function installedPanel(data){
-  const packages=data?.packages??[];
-  const sources={base:t('基础解释器','Base interpreter'),selected:t('项目选用','Project selection'),dependency:t('项目依赖','Project dependency')};
+function installedPanel(data,summary,project=false){
+  const packages=(data?.packages??[]).map(({name,version,source})=>({name,version,source}));
+  const names=packages.map(p=>p.name);
+  const direct=packages.filter(p=>p.source==='selected').length;
+  const dependencies=packages.filter(p=>p.source==='dependency').length;
   let notice='';
   if(!data||data.base_status!=='ready')notice=t('暂未读取到基础解释器的包清单。','Base interpreter inventory unavailable.');
   if(data?.project_status&&data.project_status!=='ready')notice=t('项目依赖清单暂不可用。','Project dependency inventory unavailable.');
-  const heading='<div class="sectionhead"><h3>'+t('已安装的 Python 包','Installed Python packages')+' <span class="count">'+packages.length+'</span></h3>'+btn('refresh',t('重新读取','Refresh'))+'</div>';
   const warning=notice?'<p role="status" class="live-hint">'+esc(notice)+'</p>':'';
-  if(!packages.length)return heading+warning+(notice?'':empty(t('当前环境没有已安装的发行包。','No distributions installed in this environment.')));
-  return heading+warning+searchField('installed')+pager('installed')+
-    '<div class="live-list installed-packages" id="installed-list" tabindex="0" aria-label="'+t('已安装包列表','Installed packages')+'">'+packages.map(p=>
-      '<div class="live-row" data-name="'+esc(p.name.toLowerCase())+'" data-search="'+searchText(p.name,p.version)+'">'+packageMark(p.name)+'<strong class="row-major">'+esc(p.name)+'</strong><b class="mono">'+esc(p.version)+'</b><small>'+esc(sources[p.source]??p.source)+'</small></div>'
-    ).join('')+'</div><p hidden data-none="installed">'+t('没有匹配的软件包','No matching packages')+'</p>';
+  const sourceFilter=project?select('pkg-source',[
+    ['',t('全部来源','All sources')],['selected',t('直接选用','Selected')+' · '+direct],
+    ['dependency',t('间接依赖','Dependencies')+' · '+dependencies],['base',t('基础解释器','Base interpreter')]
+  ],'','data-source-filter aria-label="'+t('依赖来源','Package source')+'"'):'';
+  const heading='<div class="pkg-columns"><span>'+t('软件包','Package')+'</span><span class="version-label">'+t('版本','Version')+'</span>'+
+    '<span class="compare-label">'+t('当前环境 A','Current A')+'</span><span class="compare-label">'+t('对比环境 B','Comparison B')+'</span>'+
+    '<span class="compare-label">'+t('差异','Difference')+'</span><span class="version-label">'+(project?t('来源','Source'):t('分类','Category'))+'</span></div>';
+  const tools=toolbar('installed',sourceFilter+initialMenu(names));
+  const pins=dependencyLinks(packages,data?.torch_build);
+  const body=tools+'<div class="pkg-body">'+heading+'<div id="installed-list" data-inventory="'+esc(JSON.stringify(packages))+'"></div></div>'+noMatches('installed');
+  return '<section class="pkg-browser pkg-inventory" data-layout="compact">'+summary+pins+warning+
+    (project?'<details open><summary>'+t('已安装的依赖','Installed dependencies')+' · '+packages.length+'</summary>'+body+'</details>':
+      '<div data-diff-options role="group" aria-label="'+t('筛选差异','Filter differences')+'"></div>'+body)+'</section>';
 }
-function archiveGroups(packages,selected,canSelect,user){
+function runtimeCompare(catalog,chosen,data){
+  const current=catalog.runtimes.find(r=>r.id===chosen),other=catalog.runtimes.filter(r=>r.id!==chosen);
+  const selection=select('catalog-runtime',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),chosen,
+    'data-change="catalog-runtime" aria-label="'+t('服务器解释器','Server interpreter')+'"');
+  const compare=select('compare-runtime',[['',other.length?t('选择另一个解释器','Select another interpreter'):t('暂无其他解释器','No other interpreter')],...other.map(r=>[r.id,runtimeLabel(r)])],
+    '','data-compare-runtime aria-label="'+t('对比解释器','Compare with')+'"'+(!other.length?' disabled':''));
+  const info=['Python '+(data.python||current?.python||'—'),buildTarget(data.torch_build),data.packages.length+' '+t('个依赖','packages')].filter(Boolean);
+  return '<div class="pkg-compare"><div class="pkg-interpreter">'+logo('python')+'<div><label>'+t('当前环境 A','Current environment A')+selection+
+    '</label><small>'+esc(info.join(' · '))+'</small></div></div><span>'+pict('compare')+'</span>'+
+    '<div class="pkg-target"><div><label>'+t('对比环境 B','Compare with B')+compare+
+    '</label><small role="status" data-compare-status></small></div></div></div>';
+}
+function archiveGroups(packages,selected){
   const groups=new Map();
-  for(const item of packages){
-    if(!groups.has(item.name))groups.set(item.name,[]);
-    groups.get(item.name).push(item);
+  for(const {name,id,version,scope,filename,size,project_id} of packages){
+    if(!groups.has(name))groups.set(name,[]);
+    groups.get(name).push({name,id,version,scope,filename,size,project_id,selected:selected.has(id)});
   }
-  return [...groups].sort(([a],[b])=>a.localeCompare(b)).map(([name,items])=>{
-    const current=items.find(p=>selected.has(p.id))??items[0];
-    const versions=items.map(p=>[p.id,p.version+' · '+(p.filename.endsWith('.whl')?p.filename.split('-').slice(-3).join(' / ').replace(/\.whl$/,''):p.filename)+' · '+(p.scope==='shared'?shared():privateScope())]);
-    const search=items.map(p=>p.name+' '+p.version+' '+p.filename).join(' ').toLowerCase();
-    return '<article class="live-entry catalog-row" data-name="'+esc(name.toLowerCase())+'" data-search="'+searchText(name,search)+'">'+packageMark(name)+' <strong>'+esc(name)+'</strong>'+
-      field(t('版本与构建','Version and build'),select('archive-version',versions,current.id,'data-change="archive-version"'))+
-      items.map(p=>'<div data-archive="'+esc(p.id)+'" data-build-search="'+searchText(name,p.version+' '+p.filename)+'" '+(p.id===current.id?'':'hidden')+'><small>'+humanBytes(p.size)+'</small><div class="actions">'+
-        '<a class="btn" href="'+esc(endpoint('/packages/'+encodeURIComponent(p.id)+'/download'))+'" download>'+t('下载文件','Download')+'</a>'+
-        (selected.has(p.id)?btn('pkg-remove',t('取消选用','Deselect'),p.id):canSelect?btn('pkg-select',t('选用此版本','Use this version'),p.id,false,p.project_id?'data-private-project="'+esc(p.project_id)+'"':''):'')+
-        (canManageLab(user)||p.scope==='project'?btn('pkg-delete',t('删除此版本','Delete this version'),p.id,false,'data-filename="'+esc(p.filename)+'"'):'')+'</div></div>').join('')+'</article>';
+  const names=[...groups.keys()].sort((a,b)=>a.localeCompare(b)),activeItems=[];
+  const html=names.map(name=>{
+    const items=groups.get(name),active=items.find(p=>p.selected),current=active||items[0];
+    activeItems.push(current);
+    const search=items.map(p=>p.version+' '+p.filename).join(' ');
+    const mark=active?'<i>'+t('已选用','In use')+'</i>':'';
+    const versions=items.length>1?items.length+' '+t('个构建','builds'):'';
+    const kind=categoryFor(name);
+    const symbol=logo(name)||'<span class="pkg-type" title="'+esc(categoryLabel(kind))+'">'+pict(kind)+'</span>';
+    return '<article data-kind="'+categoryFor(name)+'" data-name="'+esc(name.toLowerCase())+'" data-search="'+searchText(name,search)+'" data-builds="'+esc(JSON.stringify(items))+'">'+
+      '<button type="button" data-inspect aria-expanded="false" title="'+esc(t('展开或收起 ','Expand or collapse ')+name)+'"><strong>'+symbol+esc(name)+mark+'</strong>'+
+      '<b data-version>'+esc(current.version)+'</b><span data-tag>'+esc(wheelInfo(current))+'</span><span data-size>'+humanBytes(current.size)+'</span>'+
+      '<span class="pkg-open">'+versions+pict('chevron')+'</span></button></article>';
   }).join('');
+  return {names,html,activeItems};
+}
+function libraryView(packages,selected,manager,hasProject,selectTarget,selectedFilter,capacity){
+  const {names,html,activeItems}=archiveGroups(packages,selected);
+  const top=names.length?dependencyLinks(activeItems):'';
+  const headers='<div class="pkg-columns"><span>'+t('软件包','Package')+'</span><span>'+t('版本','Version')+'</span><span>'+t('构建目标','Build target')+'</span><span>'+t('大小','Size')+'</span><span></span></div>';
+  return '<section class="pkg-browser pkg-library" data-layout="compact">'+top+
+    '<div class="pkg-layout"><aside>'+selectTarget+kindMenu(names)+capacity+'</aside><div>'+
+    toolbar('packages',selectedFilter+initialMenu(names))+'<div class="pkg-body">'+headers+
+    '<div id="packages-list" aria-label="'+t('软件包列表','Package list')+'"'+(manager?' data-admin':'')+(hasProject?' data-can-select':'')+'>'+html+'</div></div>'+
+    (names.length?noMatches('packages'):'<p class="pkg-empty" data-none>'+t('这个范围内还没有安装包。','There are no packages in this scope.')+'</p>')+
+    '</div></div></section>';
 }
 export async function packageView(ctx,project){
   const {user,route,signal}=ctx,projects=ctx.projects??[];
   const target=project?.id??route.p.get('target')??'';
   if(!project&&route.view==='downloads'){
-    return title(t('我的下载','My downloads'),t('软件包','Packages'))+'<section class="live-card transfer-panel" data-transfers><p data-transfer-error role="alert" hidden></p><p data-transfer-empty hidden>'+t('当前账号还没有下载记录。','No downloads for this account yet.')+'</p><div data-job-list></div></section>';
+    return downloadsView();
   }
   if(!project&&route.view==='runtimes'){
     const catalog=await runtimeCatalog(signal),chosen=route.p.get('runtime')||catalog.default||'default';
     const inventory=await api('/runtimes/'+encodeURIComponent(chosen)+'/packages',{signal});
-    return title(t('解释器与已安装包','Interpreters & packages'),t('软件包','Packages'))+'<section class="live-card">'+field(t('服务器 Python 解释器','Server Python interpreter'),select('catalog-runtime',catalog.runtimes.map(r=>[r.id,runtimeLabel(r)]),chosen,'data-change="catalog-runtime"'))+installedPanel(inventory)+'</section>';
+    return title(t('解释器与依赖','Interpreters & dependencies'),'',btn('refresh',t('重新读取','Refresh')))+
+      installedPanel(inventory,runtimeCompare(catalog,chosen,inventory));
   }
   const [response,inventory]=await Promise.all([api('/packages',{query:optionalProject(target),signal}),project?api(projectPath(project.id)+'/environment',{signal}).catch(error=>{if(signal.aborted||error.status===401)throw error;return null}):null]);
   const interpreterText=project?runtimeLabel({id:project.runtime_id||'default',python:project.runtime_python,label:project.runtime_label}):'';
@@ -111,15 +403,35 @@ export async function packageView(ctx,project){
   }[project?.runtime_status];
   const selected=new Set(response.selected??[]),packages=(response.packages??[]).filter(item=>target||item.scope==='shared');
   const manager=canManageLab(user),hasProject=Boolean(project||projects.length);
-  const commandButton=!target&&manager?btn('pkg-shared-command',t('公共库命令行安装','Install to shared library')):hasProject?btn('pkg-terminal',t('项目命令行安装','Project terminal'),target):'';
-  const actions='<div class="actions">'+(project?btn('pkg-runtime',t('切换解释器','Switch interpreter')):'')+commandButton+(manager||hasProject?btn('pkg-import',manager?t('添加软件包','Add package'):t('添加到我的项目','Add to my project'),target,true):'')+'</div>';
-  const heading=project?'<div class="sectionhead"><h2>'+t('环境与软件包','Environment & packages')+'</h2>'+actions+'</div>':title(t('公共软件库','Package library'),'',actions);
-  const selectTarget=project?'':'<div class="live-filters">'+field(t('查看范围','Show packages for'),select('catalog-target',[['',shared()],...projects.map(p=>[p.id,p.name])],target,'data-change="catalog-target"'))+'</div>';
+  const sharedCommand=!target&&manager;
+  const commandButton=sharedCommand?btn('pkg-shared-command',t('公共库命令行安装','Install to shared library'),'',true):hasProject?btn('pkg-terminal',t('项目命令行安装','Project terminal'),target):'';
+  const addButton=manager||hasProject?btn('pkg-import',t('导入安装包','Import package'),target,!sharedCommand):btn('project-new',t('创建项目','Create project'),'',true);
+  const actions=sharedCommand?addButton+commandButton:commandButton+addButton;
+  const selectTarget=project?'':field(t('查看范围','Scope'),select('catalog-target',[['',shared()],...projects.map(p=>[p.id,p.name])],target,'data-change="catalog-target"'));
   const usage=response.storage;
-  const capacity=usage?.quota?'<p class="live-hint">'+t('公共库已用','Shared library usage')+' <strong>'+humanBytes(usage.bytes)+' / '+humanBytes(usage.quota)+'</strong> · '+t('磁盘可用','Free disk space')+' '+humanBytes(usage.free)+'</p>':'';
-  const library=packages.length?'<section class="live-card catalog"><div class="catalog-tools">'+searchField('packages')+selectTarget+'</div>'+pager('packages')+'<div class="live-list" id="packages-list">'+archiveGroups(packages,selected,hasProject,user)+'</div><p hidden data-none="packages">'+t('没有匹配的软件包','No matching packages')+'</p></section>':empty(t('这个范围内还没有安装包。','There are no packages in this scope.'));
-  return heading+(packages.length?'':selectTarget)+(runtimeWarning?'<p class="live-problem" role="status">'+esc(runtimeWarning)+'</p>':'')+
-    (project?'<dl class="live-facts"><div><dt>'+t('Python 解释器','Python interpreter')+'</dt><dd>'+esc(interpreterText)+'</dd></div><div><dt>'+t('项目环境','Project environment')+'</dt><dd>'+esc(Object.entries(project.env??{}).map(([k,v])=>k+' '+v).join(' · ')||t('尚未选择软件包','No packages selected'))+'</dd></div></dl><details class="live-card"><summary>'+t('查看已安装的 Python 包','View installed Python packages')+'</summary>'+installedPanel(inventory)+'</details><h3>'+t('可选安装包','Available archives')+'</h3>':'')+library+capacity;
+  const full=usage?.quota>0&&Number.isFinite(usage.bytes)?Math.max(0,Math.min(100,usage.bytes*100/usage.quota)):null;
+  const capacity=usage?.quota&&!project?'<footer class="pkg-quota"><strong>'+t('公共库存储','Library storage')+'</strong>'+
+    (full==null?'':'<span class="pkg-capacity" role="img" aria-label="'+t('公共库已用 ','Shared storage used ')+Math.round(full)+'%">'+
+      '<svg aria-hidden="true" viewBox="0 0 44 44"><circle cx="22" cy="22" r="19"/><circle cx="22" cy="22" r="19" pathLength="100" stroke-dasharray="'+full+' 100"/></svg>'+Math.round(full)+'%</span>')+
+    '<span>'+humanBytes(usage.bytes)+' '+t('共 ','of ')+humanBytes(usage.quota)+'</span><small>'+t('磁盘可用','Disk free')+' '+humanBytes(usage.free)+'</small></footer>':'';
+  const selectedFilter=target&&selected.size?'<label class="catalog-selected"><input type="checkbox" data-selected-only>'+t('仅看已选','Selected only')+'</label>':'';
+  const library=libraryView(packages,selected,manager,hasProject,selectTarget,selectedFilter,capacity);
+  if(!project)return title(t('公共软件库','Package library'),'',actions)+library;
+  const switcher='<div data-env-views role="group" aria-label="'+t('项目环境','Project environment')+'">'+
+    '<button type="button" data-env-view="current" aria-pressed="true">'+t('当前环境','Current environment')+'</button>'+
+    '<button type="button" data-env-view="available" aria-pressed="false">'+t('可选软件包','Available packages')+'</button></div>';
+  const version=inventory?.python||project.runtime_python;
+  const selectedCount=inventory?.packages?.some(p=>p.source)&&inventory.project_status!=='unavailable'?
+    inventory.packages.filter(p=>p.source==='selected').length:selected.size;
+  const extraLabel=version&&interpreterText!=='Python '+version;
+  const summary='<div class="pkg-project-runtime">'+logo('python')+'<div><strong'+(extraLabel?'':' data-project-interpreter')+'>'+esc(version?'Python '+version:interpreterText)+'</strong>'+
+    (extraLabel?'<small data-project-interpreter>'+esc(interpreterText)+'</small>':'')+'</div>'+
+    '<span>'+t('直接选用','Selected')+' <b>'+selectedCount+'</b></span>'+btn('pkg-runtime',t('切换解释器','Switch interpreter'))+'</div>';
+  const warning=runtimeWarning?'<p class="live-problem" role="status">'+esc(runtimeWarning)+'</p>':'';
+  const fallback=!inventory&&project.env?'<p class="live-hint">'+esc(Object.entries(project.env).map(([k,v])=>k+' '+v).join(' · '))+'</p>':'';
+  return '<section data-project-env><header>'+switcher+'<div class="actions">'+actions+'</div></header>'+warning+
+    '<div data-env-panel="current">'+installedPanel(inventory,summary+fallback,true)+'</div>'+
+    '<div data-env-panel="available" hidden>'+library+'</div></section>';
 }
 function scopeControls(projects,canShare,preferred){
   const isShared=canShare&&!preferred;
@@ -139,7 +451,7 @@ export async function assetsAction(k,id,ctx,privateProjectId){
   const admin=canManageLab(user),preferred=project?.id??route.p.get('target')??'';
   if(k==='pkg-delete'){
     const filename=document.querySelector('[data-action="pkg-delete"][data-id="'+CSS.escape(id)+'"]')?.dataset.filename??'';
-    modal({name:t('删除软件包版本','Delete package version'),fields:'<p>'+esc(filename)+'</p>',submit:t('确认删除此版本','Delete this version'),onSave:async()=>{
+    modal({name:t('删除软件包版本','Delete package version'),fields:'<p class="destructive-target">'+esc(filename)+'</p>',submit:t('确认删除此版本','Delete this version'),onSave:async()=>{
       await api('/packages/'+encodeURIComponent(id),{method:'DELETE'});await refresh();
     }});return;
   }

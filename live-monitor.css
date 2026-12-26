@@ -1,0 +1,158 @@
+/* Live hardware monitor. Keep the device rail independent from the main navigation. */
+.stage main .perf-panel.mc-root{
+  container:hardware / inline-size;min-width:0;padding:0;
+  --trace-alt:var(--accent);font-variant-numeric:tabular-nums
+}
+.mc-root>.live-empty{margin:18px}
+.mc-board{
+  display:grid;grid-template-columns:clamp(200px,20%,238px) minmax(0,1fr);
+  --mc-inset:clamp(16px,2cqw,28px)
+}
+.mc-board nav{
+  align-self:start;display:flex;flex-direction:column;gap:4px;overflow:auto;max-height:max(440px,calc(100vh - 180px));
+  padding:12px 9px;scrollbar-width:thin;scrollbar-color:var(--button-line) transparent
+}
+.mc-board nav button{
+  position:relative;display:grid;grid-template-columns:clamp(50px,5.25cqw,68px) minmax(0,1fr);align-items:center;
+  gap:10px;padding:11px 10px;min-height:64px;text-align:left;outline-offset:-2px;flex:none;
+  border:1px solid transparent;border-radius:7px;background:transparent;color:var(--text);cursor:pointer
+}
+.mc-board nav button:hover{background:var(--raised)}
+.mc-board nav button[aria-pressed=true]{
+  background:color-mix(in srgb,var(--plot) 9%,var(--panel));border-color:color-mix(in srgb,var(--plot) 18%,var(--line))
+}
+.mc-board nav button[aria-pressed=true]::before{
+  content:"";position:absolute;left:-1px;top:10px;bottom:10px;width:3px;border-radius:4px;background:var(--plot)
+}
+.mc-board nav strong,.mc-board nav small{
+  display:block;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis
+}
+.mc-board nav strong{font-size:15px;font-weight:650}
+.mc-board nav small{font-weight:500;font-size:12px;color:var(--soft);margin-top:3px}
+.mc-board nav svg{
+  display:block;width:100%;height:39px;background:var(--panel);
+  border:1px solid color-mix(in srgb,var(--plot) 50%,var(--line));border-radius:2px
+}
+.mc-board nav polyline,.mc-matrix polyline{stroke-width:1.25}
+.mc-board nav polygon,.mc-matrix polygon{opacity:.2}
+.mc-board article{
+  container:graphs / inline-size;min-width:0;padding:var(--mc-inset);
+  border-left:1px solid var(--line)
+}
+.mc-heading{
+  display:flex;align-items:baseline;gap:5px 16px;flex-wrap:wrap;overflow-wrap:anywhere
+}
+.stage main .mc-root .mc-heading h2{
+  font:650 clamp(24px,3.2cqw,34px)/1.16 var(--heading);letter-spacing:-.015em;margin:0;color:var(--text)
+}
+.mc-heading strong{font:550 clamp(14px,1.85cqw,18px)/1.4 var(--font);color:var(--control)}
+.mc-heading time{margin-left:auto;font-size:12px;color:var(--soft);white-space:nowrap}
+.mc-tools{
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;
+  margin:17px 0 12px
+}
+.mc-controls:empty{display:none}
+.mc-tools select{
+  width:auto;max-width:100%;padding:6px 9px;min-height:34px;color:var(--control);
+  font:550 13px/1.4 var(--font);background:var(--panel);border-radius:6px;border:1px solid var(--button-line)
+}
+.mc-tools select[hidden]{display:none}
+.mc-controls:not(:empty)~span{margin-left:auto}
+.mc-tools>span{
+  display:flex;align-items:center;gap:6px;font-size:12px;font-weight:550;color:var(--soft);white-space:nowrap
+}
+.mc-tools>span i{display:inline-block;width:74px;height:8px;border-radius:2px;background:linear-gradient(90deg,var(--raised),var(--plot))}
+.mc-switch{display:inline-flex;flex-wrap:wrap;gap:3px;padding:3px;background:var(--muted-surface);border-radius:8px}
+.mc-switch button{
+  display:inline-flex;align-items:center;gap:6px;padding:6px 13px;border-radius:5px;text-align:center;
+  font:600 13px/1.4 var(--font);color:var(--soft);background:transparent;cursor:pointer;border:0
+}
+.mc-switch button:hover{color:var(--text);background:var(--hover)}
+.mc-switch button[aria-pressed=true]{background:var(--panel);box-shadow:0 1px 3px #10273821;color:var(--plot)}
+.mc-switch svg{fill:none;stroke:currentColor;stroke-width:1.5;width:15px;height:15px;stroke-linejoin:round;stroke-linecap:round}
+
+.mc-graphs{display:grid;gap:15px}
+.mc-graphs .meter-grid{
+  background-color:var(--panel);--grid-line:color-mix(in srgb,var(--plot) 10%,var(--panel));
+  background-image:linear-gradient(to right,var(--grid-line) 1px,transparent 1px),
+    linear-gradient(to bottom,var(--grid-line) 1px,transparent 1px);
+  background-size:8.3333% 10%;border:1px solid color-mix(in srgb,var(--plot) 43%,var(--line));cursor:crosshair
+}
+.mc-graphs .meter-grid svg{display:block;width:100%;height:100%}
+.mc-graphs>.hardware-meter>.meter-grid{height:clamp(224px,42vh,480px)}
+.mc-graphs>.hardware-meter:not(:only-child)>.meter-grid{height:clamp(138px,20vh,220px)}
+.mc-graphs .hardware-meter figcaption{font-size:14px;margin-bottom:2px}
+.mc-graphs .hardware-meter figcaption span{display:inline-block}
+.mc-graphs .hardware-meter footer{color:var(--soft);opacity:1;font-size:12px}
+.mc-matrix{
+  --max-cols:16;--plot-bg:color-mix(in srgb,var(--plot) 7%,var(--panel));
+  display:grid;grid-template-columns:repeat(min(var(--cols),var(--max-cols)),minmax(0,1fr));
+  gap:clamp(3px,.55cqw,7px)
+}
+.mc-matrix .mc-cell{
+  position:relative;display:grid;min-width:0;place-items:center;
+  height:clamp(37px,calc((100vh - 403px)/var(--rows)),min(176px,calc(940px / var(--cols))));
+  background-size:25% 33.33%;border-radius:2px
+}
+.mc-cell .mc-id{
+  position:absolute;top:2px;left:3px;z-index:1;pointer-events:none;line-height:1.2;
+  font-size:11px;font-weight:550;color:var(--control);text-shadow:0 0 3px var(--panel),0 0 2px var(--panel)
+}
+.mc-cell.meter-grid .mc-id{top:1px;left:1px;padding:0 2px 1px;background:color-mix(in srgb,var(--panel) 87%,transparent);border-radius:0 0 3px 0}
+.mc-cell b{font-size:12px;font-weight:600;color:var(--soft)}
+.mc-cell.meter-grid b{padding-top:10px;font-size:11px}
+.mc-cell.mc-unknown{background:var(--raised);border:1px dashed var(--edge)}
+.mc-cell:hover{outline:1px solid var(--plot);outline-offset:0}
+.mc-matrix[data-mode=heat] .mc-cell{
+  align-content:center;justify-items:center;gap:1px;border-radius:4px;
+  background:color-mix(in srgb,var(--plot) var(--load,0%),var(--plot-bg))
+}
+.mc-matrix[data-mode=heat] .mc-id{position:static;text-shadow:none;color:inherit;font-size:10px}
+.mc-matrix[data-mode=heat] b{font-size:clamp(11px,1.45cqw,16px);line-height:1.2;color:inherit}
+.mc-matrix[data-mode=heat] .mc-cell.mc-high{color:var(--panel)}
+
+.mc-readings,.mc-summary .hardware-specs{
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));
+  margin:19px 0 0;gap:14px 16px;padding:16px 0 0;border-top:1px solid var(--line)
+}
+.mc-summary .hardware-specs:empty{display:none}
+.mc-summary dl>div{min-width:0}
+.mc-summary dl dt{color:var(--soft);font:550 13px/1.45 var(--font)}
+.mc-summary dl dd{
+  margin:5px 0 0;text-align:left;font-weight:600;color:var(--text);overflow-wrap:anywhere;
+  font-size:clamp(16px,2.1cqw,22px);line-height:1.25
+}
+.mc-readings>div:first-child dd{color:var(--plot)}
+.mc-summary .hardware-specs dd{font-size:14px}
+.mc-slots details{margin-top:20px;border-top:1px solid var(--line)}
+.mc-slots summary{padding-top:14px;color:var(--accent);font-weight:600;font-size:14px;cursor:pointer}
+
+@container hardware (max-width:850px){
+  .mc-board{grid-template-columns:minmax(0,1fr);--mc-inset:14px}
+  .mc-board nav{flex-direction:row;max-height:none;max-width:100%;padding:9px;gap:2px;scroll-snap-type:x proximity}
+  .mc-board nav button{grid-template-columns:46px minmax(0,1fr);min-height:56px;padding:6px 9px;gap:9px;width:182px;scroll-snap-align:start}
+  .mc-board nav svg{height:32px}
+  .mc-board article{border-left:0;border-top:1px solid var(--line)}
+}
+@container graphs (max-width:735px){
+  .mc-matrix{--max-cols:12}
+  .mc-matrix .mc-cell{height:clamp(36px,4.8vh,78px)}
+  .mc-switch button{padding:6px 10px}
+  .mc-heading time{margin-left:0}
+  .mc-readings{grid-template-columns:repeat(auto-fit,minmax(min(100%,100px),1fr))}
+}
+@container graphs (max-width:575px){
+  .mc-matrix{--max-cols:8}
+  .mc-graphs>.hardware-meter>.meter-grid{height:clamp(146px,26vh,270px)}
+  .mc-graphs .hardware-meter figcaption{font-size:13px}
+  .mc-tools{margin:12px 0 8px}
+  .mc-tools>span,.mc-heading time{font-size:12px}
+  .mc-controls,.mc-switch{width:100%}
+  .mc-switch button{flex:1 0 auto;justify-content:center;font-size:12px;padding:8px 5px}
+  .mc-switch svg{display:none}
+}
+@container graphs (max-width:385px){
+  .mc-matrix{--max-cols:6}
+  .mc-matrix .mc-cell{height:36px}
+  .mc-readings{grid-template-columns:repeat(2,minmax(0,1fr))}
+}

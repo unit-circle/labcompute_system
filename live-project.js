@@ -1,4 +1,5 @@
-import {api,endpoint,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,link,hashLink,field,input,select,val,humanBytes,localTime,modal,toast,empty} from './live-base.js';
+import {api,projectPath,runtimeCatalog,runtimeLabel,t,esc,title,btn,hashLink,field,input,select,val,modal,toast,empty} from './live-base.js';
+import {pageIcon} from './live-navigation.js';
 import {coverPicker,projectPhoto,selectedCover,updateCoverPicker} from './live-project-covers.js';
 
 export const kindName=k=>({robot:t('机器人仿真','Robotics'),turbine:t('机械装配','Mechanical assembly'),chips:t('视觉识别','Computer vision'),general:t('通用计算','General compute')})[k]??k;
@@ -91,22 +92,25 @@ function projectDevicePicker(ctx,snapshot,project){
 export {projectPhoto as cover};
 const projectLink=id=>hashLink('project',{id});
 export function projectCards(list){
-  return '<div class="cards" id="projects-list">'+list.map(p=>'<a class="project-card" href="'+esc(projectLink(p.id))+'" data-search="'+esc((p.name+' '+kindName(p.kind)).toLowerCase())+'"><div class="cover">'+projectPhoto(p)+'<span class="cover-tag">'+esc(kindName(p.kind))+'</span></div><div class="cardbody"><div class="cardtitle"><h3>'+esc(p.name)+'</h3><span aria-hidden="true">→</span></div><div class="cardmeta">'+esc(Object.entries(p.env??{}).map(([k,v])=>k+' '+v).slice(0,2).join(' · ')||t('项目环境','Project environment'))+'</div><div class="cardfoot"><span>'+esc(t('首选设备','Preferred device')+' · '+preferenceLabel(p))+'</span><span>'+esc(p.owner)+'</span></div></div></a>').join('')+'</div><p data-none="projects" hidden>'+t('没有匹配的项目','No matching projects')+'</p>';
+  const cards=list.map(p=>{
+    const runtime=p.runtime_python?'Python '+p.runtime_python:p.runtime_label||p.runtime_id;
+    const details=[['code',runtime],['resources',preferenceLabel(p)],['profile',p.owner]];
+    const search=[p.name,p.owner,kindName(p.kind),runtime,preferenceLabel(p)].join(' ').toLowerCase();
+    return '<a class="project-card" href="'+esc(projectLink(p.id))+'" data-search="'+esc(search)+'">'+
+      '<div class="cover">'+projectPhoto(p)+'<span class="cover-tag">'+esc(kindName(p.kind))+'</span></div>'+
+      '<div class="cardbody"><div class="cardtitle"><h3>'+esc(p.name)+'</h3>'+pageIcon('arrow')+'</div>'+
+      '<div class="cardmeta">'+details.filter(([,label])=>label).map(([icon,label])=>'<span>'+pageIcon(icon)+esc(label)+'</span>').join('')+'</div></div></a>';
+  }).join('');
+  return '<div class="cards" id="projects-list">'+cards+'</div><p data-none="projects" hidden>'+t('没有匹配的项目','No matching projects')+'</p>';
 }
 export function projectsView(ctx){
+  const projects=ctx.projects,search=t('搜索项目、账号或解释器','Search projects, users or interpreters');
+  const mode=t('列表视图','List view');
+  const tools='<div class="projects-tools"><label>'+pageIcon('search')+'<input type="search" data-filter="projects" placeholder="'+search+'" aria-label="'+search+'"></label>'+
+    '<span>'+t('共 '+projects.length+' 个项目',projects.length+' projects')+'</span>'+
+    '<label class="projects-mode"><input type="checkbox" aria-controls="projects-list">'+pageIcon('list')+mode+'</label></div>';
   return title(t('我的项目','My projects'),'',btn('project-new',t('创建项目','Create project'),'',true))+
-    (ctx.projects.length?'<label class="filterbox"><input type="search" data-filter="projects" placeholder="'+t('搜索我的项目','Search my projects')+'"></label>'+projectCards(ctx.projects):empty(t('还没有项目。创建项目后即可保存代码、选用软件包和运行任务。','Create a project to save files, select packages and run jobs.')));
-}
-export async function filesView(p,path,signal){
-  const {entries}=await api(projectPath(p.id)+'/files',{query:{path},signal});
-  const parts=path.split('/').filter(Boolean);
-  const browse=dir=>hashLink('project',{id:p.id,tab:'files',dir});
-  return '<div class="sectionhead file-head"><nav class="live-path" aria-label="'+t('目录','Directory')+'"><a href="'+esc(browse(''))+'">'+esc(p.name)+'</a>'+parts.map((name,i)=>' / <a href="'+esc(browse(parts.slice(0,i+1).join('/')))+'">'+esc(name)+'</a>').join('')+'</nav><div class="actions">'+btn('file-upload',t('上传文件','Upload file'))+btn('folder-new',t('新建文件夹','New folder'))+btn('file-new',t('新建文件','New file'),'',true)+'</div></div>'+
-    (entries.length?'<div class="live-files">'+entries.map(f=>{
-      const next=childPath(path,f.name),dir=f.kind==='folder',url=dir?browse(next):hashLink('editor',{id:p.id,path:next});
-      return '<div><a href="'+esc(url)+'"><span class="live-file-symbol" aria-hidden="true">'+(dir?'⌑':'‹›')+'</span><strong>'+esc(f.name)+'</strong><small>'+(dir?t('文件夹','Folder'):humanBytes(f.size))+'</small></a>'+
-        (dir||!f.name.toLowerCase().endsWith('.py')?'':btn('file-run',t('运行','Run'),next))+(dir?'':'<a class="file-download" download href="'+esc(endpoint(projectPath(p.id)+'/download',{path:next}))+'" aria-label="'+esc(t('下载 ','Download ')+f.name)+'">↓</a>')+'</div>';
-    }).join('')+'</div>':empty(t('这个文件夹是空的。','This folder is empty.')));
+    (projects.length?tools+projectCards(projects):empty(t('还没有项目。创建项目后即可保存代码、选用软件包和运行任务。','Create a project to save files, select packages and run jobs.')));
 }
 function cudaPicker(versions,current=''){
   const items=[['',t('使用运行环境默认设置','Use runtime default')],...(versions??[]).map(v=>[v,'CUDA Toolkit '+v])];

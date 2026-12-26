@@ -48,8 +48,13 @@ namespace LabCompute.Desktop {
                     try{
                         var sample=await Completion.Get(v,model,key,"python","def add(a, b):\n    return ","\n",cancel.Token);
                         if(String.IsNullOrWhiteSpace(sample)){fail("empty");return;}
-                        reply(new{type="ai-form-result",id=id,ok=true});
+                        if(await Account(origin)!=member || closing || origin!=server || view.CoreWebView2!=sender || !view.Visible){
+                            fail("session");return;
+                        }
+                        // Confirm transport and parsing only. Do not echo arbitrary provider output into settings.
+                        reply(new{type="ai-form-result",id=id,ok=true,characters=sample.Length});
                     }catch(ProviderHttpError ex){reply(new{type="ai-form-result",id=id,error="provider",detail=ex.Describe(flag("english"))});}
+                    catch(System.IO.InvalidDataException){fail("invalid");}
                     catch(Exception ex){fail(Completion.IsTlsFailure(ex)?"tls":"request");}
                 }
                 return;

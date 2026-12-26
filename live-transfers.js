@@ -1,4 +1,14 @@
-import {api,t,humanBytes,modalActive} from './live-base.js';
+import {api,t,humanBytes,modalActive,title,btn} from './live-base.js';
+import {pageIcon} from './live-navigation.js';
+
+export function downloadsView(){
+  const library='<a class="btn" href="#packages">'+pageIcon('packages')+t('公共软件库','Shared library')+'</a>';
+  return title(t('我的下载','My downloads'),'',library+btn('refresh',t('刷新','Refresh')))+
+    '<section class="live-card transfer-panel" data-transfers><p data-transfer-error role="alert" hidden></p>'+
+    '<div data-transfer-empty hidden>'+pageIcon('downloads')+'<h2>'+t('暂无下载记录','No downloads yet')+'</h2><p>'+
+    t('在软件库或项目环境中添加软件包后，可以在这里查看下载进度和日志。','Track downloads and view logs here after adding packages in the library or project environment.')+
+    '</p><a href="#projects">'+t('选择项目','Choose a project')+pageIcon('arrow')+'</a></div><div data-job-list></div></section>';
+}
 
 const phases={
   queued:['等待开始','Queued'],resolving:['解析依赖','Resolving dependencies'],file:['处理文件','Processing file'],
@@ -43,7 +53,7 @@ export function watchTransfers(ctx,panel){
         let card=list.querySelector('[data-job="'+CSS.escape(job.id)+'"]');
         if(!card){
           card=document.createElement('article');card.dataset.job=job.id;
-          card.innerHTML='<header><code></code><b data-state role="status"></b></header><p data-current></p><progress aria-label="'+t('当前文件下载进度','Current file download progress')+'"></progress><p data-stats></p><p class="live-problem" data-problem hidden></p><details><summary>'+t('下载日志','Download log')+'</summary><pre tabindex="0"></pre></details>';
+          card.innerHTML='<header>'+pageIcon('downloads')+'<code></code><b data-state role="status"></b></header><p data-current></p><progress aria-label="'+t('当前文件下载进度','Current file download progress')+'"></progress><p data-stats></p><p class="live-problem" data-problem hidden></p><details><summary>'+t('下载日志','Download log')+'</summary><pre tabindex="0"></pre></details>';
           card.querySelector('details').open=job.state==='running';list.prepend(card);
         }
         paintTransfer(card,job);

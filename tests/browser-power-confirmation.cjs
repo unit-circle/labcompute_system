@@ -6,6 +6,7 @@ withPortalBrowser(async(browser,base)=>{
   const host = 'fixture-node', password = newPassword();
   let needsPassword = true, deny = true, role='owner';
   const submissions = [];
+  await page.route('**/api/compute',r=>r.fulfill({json:{workloads:[{kind:'job'},{kind:'jupyter'}],sampled_at:1700000000}}));
   await page.route('**/api/auth/me',route=>route.fulfill({json:{user:{id:'fixture',label:'Fixture',role}}}));
   await page.route('**/api/ops/performance',route=>route.fulfill({json:{devices:[]}}));
   await page.route('**/api/ops',route=>route.fulfill({json:{node:{hostname:host},capabilities:{power:true,power_password:needsPassword}}}));
@@ -55,13 +56,26 @@ withPortalBrowser(async(browser,base)=>{
   await page.addInitScript(()=>{
     Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' LabComputeDesktop/1.0 LabComputePower/1'});
     window.powerEvents=[];
-    window.chrome.webview={postMessage:m=>window.powerEvents.push(m.type),addEventListener:()=>{}};
+    const bridge=window.chrome.webview=new EventTarget();
+    bridge.postMessage=m=>{
+      window.powerEvents.push(m.type);
+      if(['power-setup','power-open','power-read'].includes(m.type))
+        setTimeout(()=>bridge.dispatchEvent(new MessageEvent('message',{data:{id:m.id,type:'power-result',configured:m.type!=='power-read'}})),10);
+    };
   });
   await page.reload();
+  await page.locator('[data-wake-state]').filter({hasText:'尚未配置'}).waitFor();
+  await page.locator('[data-power-load]').filter({hasText:'训练任务 1 · Jupyter 1'}).waitFor();
+  await page.locator('[data-wake-open]').click();
+  await page.locator('[data-wake-state]').filter({hasText:'已绑定'}).waitFor();
+  assert.equal(await page.evaluate(()=>window.powerEvents.includes('power-open')),false);
+  await page.locator('[data-wake-open]').click();
+  await page.waitForFunction(()=>window.powerEvents.includes('power-open'));
   await page.locator('[data-action=ops-wake-setup]').click();
   assert.ok(await page.evaluate(()=>window.powerEvents.includes('power-setup')));
   role='admin';await page.reload();
   await page.locator('[data-power-outcome]').waitFor();
+  assert.equal(await page.locator('[data-wake-open],[data-operation=poweroff],[data-operation=reboot]').count(),0);
   assert.equal(await page.locator('[data-action=ops-wake-setup]').count(),0);
   role='member';await page.reload();
   await page.waitForFunction(()=>window.powerEvents.includes('power-session'));

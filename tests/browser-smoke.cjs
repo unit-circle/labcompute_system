@@ -145,9 +145,9 @@ async function exercise(browser,base,server) {
       assert.equal((await saved.json()).runtime_id,profile.id);
       await page.getByRole('link',{name:'环境与软件包',exact:true}).click();
       async function environmentLabel(){
-        const term=page.locator('.surface dt').filter({hasText:/^Python 解释器$/});
+        const term=page.locator('[data-env-panel="current"] [data-project-interpreter]');
         await term.waitFor();
-        return term.locator('..').locator('dd').innerText();
+        return term.innerText();
       }
       assert.equal(await environmentLabel(),selection);
       await page.reload();

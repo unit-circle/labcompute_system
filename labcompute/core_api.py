@@ -8,7 +8,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from starlette.background import BackgroundTask
 
 from .core import Core, CoreError, SESSION_TTL
@@ -52,6 +52,12 @@ class Account(Payload):
 class ChangeAccount(Payload):
     role: str | None = None
     enabled: bool | None = None
+
+
+class OwnershipTransfer(Payload):
+    confirm: str = Field(min_length=2, max_length=32)
+    revision: str = Field(pattern=r"^[a-f0-9]{64}$")
+    current_password: SecretStr = Field(min_length=1, max_length=512)
 
 
 class NewProject(Payload):
@@ -136,6 +142,13 @@ def create_account(request: Request, body: Account):
 @router.patch("/accounts/{account_id}")
 def edit_account(request: Request, account_id: str, body: ChangeAccount):
     return core(request).update_account(actor(request)["id"], account_id, **body.model_dump())
+
+
+@router.post("/accounts/{account_id}/transfer-ownership", status_code=204)
+def transfer_ownership(request: Request, account_id: str, body: OwnershipTransfer):
+    core(request).transfer_ownership(request.cookies.get(COOKIE), account_id, body.revision, body.confirm,
+                                     body.current_password.get_secret_value())
+    return logout(request)
 
 
 @router.delete("/accounts/{account_id}", status_code=204)

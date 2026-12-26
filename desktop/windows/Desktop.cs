@@ -23,6 +23,19 @@ namespace LabCompute.Desktop {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 1 && args[0] == "--version") return;
+            // The old workspace releases its single-instance mutex only after setup succeeds.
+            if (args.Length == 2 && args[0] == "--after-update") {
+                int pid;
+                if (!Int32.TryParse(args[1], out pid) || pid<=0) return;
+                try {
+                    using(var parent=Process.GetProcessById(pid)) {
+                        if (!parent.WaitForExit(30000)) {
+                            MessageBox.Show("请先关闭旧版工作台，然后从快捷方式打开新版。","LabCompute");
+                            return;
+                        }
+                    }
+                } catch (ArgumentException) {} // The original process already exited.
+            }
             DesktopInstance.Run();
         }
     }
@@ -56,7 +69,7 @@ namespace LabCompute.Desktop {
             }
         }
         void ConfigureSsh(bool changeServer=false){
-            if(connecting)return;
+            if(connecting || updating)return;
             try{
                 if(ssh!=null&&!changeServer){ChooseMode(ssh);return;}
                 using(var form=new NewSshProfile(settingsRoot)){
@@ -77,7 +90,7 @@ namespace LabCompute.Desktop {
             }catch(Exception ex){MessageBox.Show(this,ex.Message,"连接设置");}
         }
         async Task ImportInvitation(){
-            if(connecting)return;
+            if(connecting || updating)return;
             using(var pick=new OpenFileDialog{Filter="LabCompute 连接文件 (*.labconnect)|*.labconnect",Title="导入实验室连接文件"}){
                 if(pick.ShowDialog(this)!=DialogResult.OK)return;
                 try{
@@ -121,10 +134,10 @@ namespace LabCompute.Desktop {
         }
         DesktopFrontend frontend;
         bool closing;
-        readonly Panel connect = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(22,24,22) };
-        readonly TextBox address = new TextBox { Width = 398, Font = new Font("Microsoft YaHei UI",12) };
-        readonly Label note = new Label { AutoSize = true, MaximumSize = new Size(470,0), ForeColor = Color.Gainsboro };
-        readonly Button enter = new Button { Text = "连接工作区", Width = 170, Height = 44, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(196,230,157), ForeColor = Color.Black };
+        readonly Panel connect = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(16,23,28) };
+        readonly TextBox address = new TextBox { Width = 434, BorderStyle=BorderStyle.None, Font = new Font("Segoe UI",12), BackColor=Color.FromArgb(17,28,34), ForeColor=Color.WhiteSmoke };
+        readonly Label note = new Label { AutoSize = true, MaximumSize = new Size(464,0), ForeColor = Color.FromArgb(177,199,209), Margin=new Padding(3,10,3,12) };
+        readonly Button enter = new Button { Text = "连接工作区", Width = 464, Height = 44, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(131,228,187), ForeColor = Color.FromArgb(9,44,34) };
         static WebView2 NewView() { return new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = Color.FromArgb(17,18,17) }; }
         WebView2 view = NewView();
 
@@ -137,20 +150,45 @@ namespace LabCompute.Desktop {
             StartPosition = FormStartPosition.CenterScreen; Font = new Font("Microsoft YaHei UI",10);
             AutoScaleMode = AutoScaleMode.Dpi;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-            var stack = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, Padding = new Padding(26), BackColor = Color.FromArgb(30,33,30) };
-            stack.Controls.Add(new Label { Text="LabCompute", AutoSize=true, Font=new Font("Segoe UI",28,FontStyle.Bold), ForeColor=Color.FromArgb(194,228,154) });
-            stack.Controls.Add(new Label { Text="连接服务器", AutoSize=true, Margin=new Padding(3,14,3,10), Font=new Font("Microsoft YaHei UI",16,FontStyle.Bold), ForeColor=Color.WhiteSmoke });
-            stack.Controls.Add(address);
-            var modes=new Button{Text="SSH 连接模式…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
-            modes.Click+=(s,e)=>ConfigureSsh();stack.Controls.Add(modes);
-            var invite=new Button{Text="导入实验室连接文件…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
-            invite.Click+=async(s,e)=>await ImportInvitation(); stack.Controls.Add(invite);
-            var changeServer=new Button{Text="切换 SSH 服务器…",AutoSize=true,FlatStyle=FlatStyle.Flat,ForeColor=Color.WhiteSmoke};
-            changeServer.Click+=(s,e)=>ConfigureSsh(true);stack.Controls.Add(changeServer);
-            stack.Controls.Add(wake);wake.Click+=(s,e)=>OpenChassis();
-            address.TextChanged+=(s,e)=>RefreshWake();
+            var stack = new FlowLayoutPanel {AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+                FlowDirection=FlowDirection.TopDown,WrapContents=false,Padding=new Padding(30,24,30,20),BackColor=Color.FromArgb(24,34,40)};
+            var brand=new Label {Text="LabCompute",AutoSize=true,Font=new Font("Segoe UI",24,FontStyle.Bold),ForeColor=Color.FromArgb(131,228,187)};
+            stack.Controls.Add(brand);
+            stack.Controls.Add(new Label {Text="连接服务器", AutoSize=true, Margin=new Padding(3,18,3,8),
+                Font=new Font("Microsoft YaHei UI",13,FontStyle.Bold), ForeColor=Color.WhiteSmoke});
+            var field=new Panel {Width=464,Height=44,BackColor=address.BackColor};
+            address.Location=new Point(14,10);
+            address.AccessibleName="服务器地址";
+            field.Controls.Add(address);
+            stack.Controls.Add(field);
             stack.Controls.Add(note);
-            enter.Margin = new Padding(3,18,3,3); stack.Controls.Add(enter);
+            enter.FlatAppearance.BorderSize=0;
+            enter.Font=new Font(Font,FontStyle.Bold);
+            enter.Cursor=Cursors.Hand;
+            stack.Controls.Add(enter);
+            var invite=new Button {Text="导入实验室连接文件…",Width=464,Height=40,Margin=new Padding(3,7,3,10)};
+            invite.Click+=async(s,e)=>await ImportInvitation();
+            stack.Controls.Add(invite);
+            var options=new FlowLayoutPanel {AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,WrapContents=false,Margin=Padding.Empty};
+            var modes=new Button {Text="SSH 连接模式…",AutoSize=true};
+            var changeServer=new Button {Text="切换 SSH 服务器…",AutoSize=true};
+            foreach(var b in new[]{invite,modes,changeServer,wake}){
+                b.Cursor=Cursors.Hand;
+                b.FlatStyle=FlatStyle.Flat;
+                b.FlatAppearance.BorderColor=Color.FromArgb(64,83,92);
+                b.FlatAppearance.MouseOverBackColor=Color.FromArgb(36,55,64);
+                b.BackColor=stack.BackColor;
+                b.ForeColor=Color.FromArgb(219,233,240);
+                if(b!=invite){b.FlatAppearance.BorderSize=0;b.Font=new Font(Font.FontFamily,9);}
+            }
+            modes.Click+=(s,e)=>ConfigureSsh();
+            changeServer.Click+=(s,e)=>ConfigureSsh(true);
+            wake.Click+=(s,e)=>OpenChassis();
+            options.Controls.AddRange(new Control[]{modes,changeServer,wake});
+            stack.Controls.Add(options);
+            address.TextChanged+=(s,e)=>RefreshWake();
+            stack.Controls.Add(new Panel{Width=464,Height=1,Margin=new Padding(3,10,3,9),BackColor=Color.FromArgb(48,65,74)});
+            AddUpdateButton(stack);
             connect.Controls.Add(stack);
             Action center = () => stack.Location = new Point(Math.Max(4,(connect.Width-stack.Width)/2), Math.Max(4,(connect.Height-stack.Height)/2));
             stack.SizeChanged += (s,e) => center(); connect.Resize += (s,e) => center();
@@ -180,7 +218,7 @@ namespace LabCompute.Desktop {
                 Uri previous;
                 bool known=Program.AcceptAddress(remembered,out previous);
                 if(known) {address.Text=previous.AbsoluteUri;await OpenServer();}
-                else ShowConnection("填写管理员提供的 HTTPS 地址，或使用本机已配置的 SSH 工作区。");
+                else ShowConnection("输入 HTTPS 地址，或导入群主提供的 .labconnect 文件。");
             };
             FormClosed+=(s,e)=>{closing=true;ReleaseLink();if(frontend!=null)frontend.Dispose();if(ssh!=null)ssh.Dispose();};
         }
@@ -231,11 +269,11 @@ namespace LabCompute.Desktop {
         static void Configure(CoreWebView2 core) {
             core.Settings.AreHostObjectsAllowed=false;
             core.Settings.IsWebMessageEnabled=false;
-            core.Settings.UserAgent += " LabComputeDesktop/1.0 LabComputePower/1";
+            core.Settings.UserAgent += " LabComputeDesktop/1.0 LabComputePower/1 LabComputeUpdate/1";
             core.PermissionRequested += (s,e) => { e.State=CoreWebView2PermissionState.Deny; };
         }
         async Task OpenServer() {
-            if(connecting) return;
+            if(connecting || updating) return;
             Uri candidate=null;
             if(sshProfilePath==null && !Program.AcceptAddress(address.Text.Trim(),out candidate)) { note.Text="请输入 HTTPS 服务根地址，本机也支持 http://127.0.0.1:端口/。";return; }
             connecting=true; enter.Enabled=false;

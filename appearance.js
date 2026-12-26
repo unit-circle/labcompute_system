@@ -3,9 +3,16 @@ const key = 'labcompute.appearance.v1';
 const stored = (() => {
   try { return JSON.parse(localStorage.getItem(key)) || {}; } catch { return {}; }
 })();
+export const typefaces = {
+  deng: ['等线', 'DengXian'],
+  yahei: ['微软雅黑', 'Microsoft YaHei'],
+  noto: ['Noto 黑体', 'Noto Sans'],
+  serif: ['宋体标题', 'Serif headings']
+};
 export const prefs = {
   theme: stored.theme === 'light' ? 'light' : 'dark',
-  lang: stored.lang === 'en' ? 'en' : 'zh'
+  lang: stored.lang === 'en' ? 'en' : 'zh',
+  typeface: Object.keys(typefaces).includes(stored.typeface) ? stored.typeface : 'deng'
 };
 
 function skyTexture(canvas, depth) {
@@ -51,6 +58,7 @@ document.addEventListener('visibilitychange',()=>sky.classList.toggle('sleep',do
 
 export function applyAppearance() {
   root.dataset.theme=prefs.theme;
+  root.dataset.typeface=prefs.typeface;
   root.lang=prefs.lang==='en'?'en':'zh-CN';
   document.querySelector('meta[name=theme-color]').content=prefs.theme==='dark'?'#000000':'#edf2f6';
   localStorage.setItem(key,JSON.stringify(prefs));

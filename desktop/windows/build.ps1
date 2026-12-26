@@ -1,8 +1,8 @@
-param([string]$OutputDirectory)
+param([string]$OutputDirectory,[string]$StageDirectory)
 $ErrorActionPreference = 'Stop'
 $projectRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 if (-not $OutputDirectory) {$OutputDirectory=Join-Path $projectRoot '.build\release'}
-$stage = Join-Path $projectRoot '.build\desktop'
+$stage = if($StageDirectory){$StageDirectory}else{Join-Path $projectRoot '.build\desktop'}
 $cache = Join-Path $projectRoot '.build\webview2'
 foreach($dir in @($stage,$cache,$OutputDirectory)){[void][IO.Directory]::CreateDirectory($dir)}
 $version='1.0.4370.26'
@@ -57,7 +57,7 @@ $sshFiles=@(& python -B (Join-Path $PSScriptRoot 'ssh-dependencies.py') $stage (
 if($LASTEXITCODE){throw 'SSH dependency verification failed'}
 $redirects=@(foreach($name in $sshFiles){if($name.EndsWith('.dll')){$asm=[Reflection.AssemblyName]::GetAssemblyName((Join-Path $stage $name));$token=[BitConverter]::ToString($asm.GetPublicKeyToken()).Replace('-','').ToLowerInvariant();'<dependentAssembly><assemblyIdentity name="'+$asm.Name+'" publicKeyToken="'+$token+'" culture="neutral"/><bindingRedirect oldVersion="0.0.0.0-'+$asm.Version+'" newVersion="'+$asm.Version+'"/></dependentAssembly>'}})
 [IO.File]::WriteAllText((Join-Path $stage 'LabCompute.exe.config'),'<configuration><runtime><assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">'+($redirects -join '')+'</assemblyBinding></runtime></configuration>')
-$files=@('Invitation.cs','Desktop.cs','DesktopInstance.cs','InstallLocations.cs','SshWorkspace.cs','ProjectLink.cs','NetworkSettings.cs','DesktopFrontend.cs','AiSettings.cs','AiBridge.cs','Completion.cs','ChassisPower.cs','ChassisPowerDialog.cs','WorkspacePower.cs') | ForEach-Object {Join-Path $PSScriptRoot $_}
+$files=@('Invitation.cs','Desktop.cs','DesktopInstance.cs','InstallLocations.cs','SshWorkspace.cs','ProjectLink.cs','NetworkSettings.cs','DesktopFrontend.cs','AiSettings.cs','AiBridge.cs','Completion.cs','ChassisPower.cs','ChassisPowerDialog.cs','WorkspacePower.cs','AppVersion.cs','DesktopUpdate.cs','WorkspaceUpdate.cs') | ForEach-Object {Join-Path $PSScriptRoot $_}
 & $csc @common "/reference:$(Join-Path $stage 'Renci.SshNet.dll')" "/out:$exe" '/reference:System.Web.Extensions.dll' '/reference:System.Security.dll' '/reference:System.Net.Http.dll' '/reference:System.IO.Compression.dll' "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.WinForms.dll')" "/reference:$(Join-Path $stage 'Microsoft.Web.WebView2.Core.dll')" @files
 if($LASTEXITCODE){throw 'Desktop compilation failed'}
 $frontend=Join-Path $stage 'front-end.zip'
@@ -68,6 +68,6 @@ $z=[IO.Compression.ZipArchive]::new([IO.File]::Create($payload),[IO.Compression.
 try {foreach($name in @('LabCompute.exe','LabCompute.exe.config','front-end.zip')+@($members.Values)+$sshFiles){[void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($z,(Join-Path $stage $name),$name)}}
 finally{$z.Dispose()}
 $out=Join-Path $OutputDirectory 'LabCompute-Setup-x64.exe'
-& $csc @common "/out:$out" "/resource:$payload,workspace.zip" '/reference:System.IO.Compression.dll' '/reference:System.IO.Compression.FileSystem.dll' (Join-Path $PSScriptRoot 'Setup.cs') (Join-Path $PSScriptRoot 'InstallLocations.cs')
+& $csc @common "/out:$out" "/resource:$payload,workspace.zip" '/reference:System.IO.Compression.dll' '/reference:System.IO.Compression.FileSystem.dll' (Join-Path $PSScriptRoot 'Setup.cs') (Join-Path $PSScriptRoot 'InstallLocations.cs') (Join-Path $PSScriptRoot 'AppVersion.cs')
 if($LASTEXITCODE){throw 'Installer compilation failed'}
 Get-Item -LiteralPath $out | Select-Object FullName,Length

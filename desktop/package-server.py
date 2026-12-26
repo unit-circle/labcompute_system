@@ -20,7 +20,9 @@ PYRIGHT = IDE + 'node_modules/pyright/'
 SECTIONS = {
     '': '''README.md requirements.txt index.html live.html style.css themes.css editor.css jupyter.css ops.css live.css
            app.js appearance.js art.js covers.js jupyter-preview.js jupyter-state.js language.js live-admin.js
-           live-navigation.js live-explorer.js live-ai-settings.js live-assets.js live-transfers.js live-base.js live-compute.js live-editor.js live-history.js live-ide-ai.js
+           live-instruments.css live-energy.js live-monitor.js live-monitor.css live-devices.css
+           live-explorer.css live-catalog.css live-hardware.css live-studio.css live-studio.js
+           live-navigation.js live-console.css live-storage.css live-workbench.css live-workbench.js live-updates.js live-explorer.js live-ai-settings.js live-assets.js live-transfers.js live-base.js live-compute.js live-editor.js live-history.js live-ide-ai.js
            live-ide-intelligence.js live-ide.js live-performance.js live-project.js live-project-covers.js live.js model.js ops-preview.js ops-state.js
            package-import.js package-marks.js project-editor.js''',
     'labcompute/': '''__init__.py __main__.py account_names.py assets.py assets_api.py backup.py compute_api.py
@@ -29,6 +31,7 @@ SECTIONS = {
            shared_command.py transfer_jobs.py memory_policy.py performance.py storage.py project_link.py package_index.py network.py notebook_cpu.py notebook_kernel.py ssh_notebooks.py ops.py power.py preview.py project_environment.py runtimes.py server.py torch_version.py type_index.py
            type_index_export.py web_assets.py''',
     'docs/': 'design.md verification.md',
+    'docs/screenshots/': 'dashboard.png project.png environment.png files-dark.png roster.png transfer.png updates.png',
     'deploy/compute/': '''README.md prepare-ssh-notebooks.sh allocation-hook compute-runtime.example.json container.def epilog jupyterhub_config.py
            labcompute-project-slurm labcompute-slurm labcompute_hub.py labcompute_ports.py prolog slurm-cgroup.conf.example''',
     'deploy/compute/ondemand/': '''cluster.yml labcompute-ood.service labcompute-ood.socket ood-users.example.json

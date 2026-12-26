@@ -52,7 +52,7 @@ namespace LabCompute.Desktop {
             }
             using(var identity=WindowsIdentity.GetCurrent())
             using(var current=Process.GetCurrentProcess())
-            using(var gate=new Mutex(false,@"Local\LabCompute.ManagedWorkspace."+identity.User.Value)) {
+            using(var gate=new Mutex(false,InstallLocations.WorkspaceMutexPrefix+identity.User.Value)) {
                 bool first;
                 try { first=gate.WaitOne(0); } catch(AbandonedMutexException) { first=true; }
                 try {

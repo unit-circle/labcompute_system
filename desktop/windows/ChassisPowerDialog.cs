@@ -22,17 +22,44 @@ namespace LabCompute.Desktop {
             StartPosition=FormStartPosition.CenterParent; Font=new Font("Microsoft YaHei UI",10);
             AutoScaleMode=AutoScaleMode.Dpi; MinimizeBox=false;MaximizeBox=false;
             AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;
-            var grid=new TableLayoutPanel {AutoSize=true,ColumnCount=1,Padding=new Padding(15),Dock=DockStyle.Fill};
+            BackColor=Color.White;ForeColor=Color.FromArgb(20,46,66);FormBorderStyle=FormBorderStyle.FixedDialog;
+            var grid=new TableLayoutPanel {AutoSize=true,ColumnCount=1,Padding=new Padding(23,18,23,16),Dock=DockStyle.Fill};
             Controls.Add(grid);
+            grid.Controls.Add(new Label{Text=setup?"绑定管理控制器":"远程开机",AutoSize=true,
+                Font=new Font(Font.FontFamily,15,FontStyle.Bold),Margin=new Padding(3,0,0,5)});
+            grid.Controls.Add(new Label{Text=setup?"使用独立管理口的 Redfish 服务。此电脑只保存机箱地址。":"请核对机箱地址。只有确认机箱已关机后，才能发出开机请求。",
+                AutoSize=true,MaximumSize=new Size(460,0),ForeColor=Color.FromArgb(68,93,111),Margin=new Padding(3,0,3,18)});
             AddRow(grid,"管理控制器 HTTPS 地址",address);
             AddRow(grid,"BMC 账号",user);
             AddRow(grid,"BMC 密码（仅本次使用）",password);
             address.Text=endpoint;address.ReadOnly=!setup;
+            status.MaximumSize=new Size(460,0);
+            status.MinimumSize=new Size(460,40);
+            status.ForeColor=Color.FromArgb(18,90,76);status.BackColor=Color.FromArgb(233,246,242);
+            status.Padding=new Padding(11,9,11,9);status.Margin=new Padding(3,6,3,12);
             grid.Controls.Add(status);
             status.Text=setup?"填写独立管理口的地址，查询并核对机箱后保存。":"查询机箱状态后可开机。";
-            var buttons=new FlowLayoutPanel {AutoSize=true};
+            var buttons=new FlowLayoutPanel {AutoSize=true,WrapContents=false,Margin=Padding.Empty};
             action.Text=setup?"保存此机箱":"开机";
             var close=new Button {Text="关闭",AutoSize=true,DialogResult=DialogResult.Cancel};
+            foreach(var button in new[]{check,action,close}){
+                button.FlatStyle=FlatStyle.Flat;button.Cursor=Cursors.Hand;
+                button.Padding=new Padding(10,4,10,4);button.Margin=new Padding(3,3,7,3);
+                button.BackColor=Color.White;
+                button.FlatAppearance.BorderColor=Color.FromArgb(188,206,218);
+                button.FlatAppearance.MouseOverBackColor=Color.FromArgb(236,245,247);
+            }
+            Action highlight=()=>{
+                var primary=action.Enabled?action:check;
+                foreach(var button in new[]{check,action}){
+                    bool on=button==primary;
+                    button.ForeColor=on?Color.White:ForeColor;
+                    button.BackColor=on?Color.FromArgb(0,118,97):Color.White;
+                    button.FlatAppearance.BorderColor=on?button.BackColor:Color.FromArgb(188,206,218);
+                    button.FlatAppearance.MouseOverBackColor=on?Color.FromArgb(0,94,78):Color.FromArgb(236,245,247);
+                }
+            };
+            action.EnabledChanged+=(s,e)=>highlight();highlight();
             buttons.Controls.AddRange(new Control[]{check,action,close});grid.Controls.Add(buttons);
             AcceptButton=check;CancelButton=close;
             EventHandler edited=(s,e)=>{last=null;action.Enabled=false;status.Text="请查询机箱状态。";};
@@ -43,7 +70,10 @@ namespace LabCompute.Desktop {
         }
         static void AddRow(TableLayoutPanel grid,string label,TextBox field) {
             grid.Controls.Add(new Label{Text=label,AutoSize=true});
-            field.Width=450;field.Margin=new Padding(3,2,3,9);grid.Controls.Add(field);
+            field.Width=460;field.Margin=new Padding(3,5,3,12);
+            field.ForeColor=Color.FromArgb(22,46,63);
+            field.Font=new Font("Segoe UI",11);
+            grid.Controls.Add(field);
         }
         static string Describe(ChassisPower.Reading r) {
             string state=r.State=="On"?"已开机":r.State=="Off"?"已关机":r.State;

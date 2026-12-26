@@ -6,6 +6,7 @@ using System.Net;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Web.Script.Serialization;
 using LabCompute.Desktop;
 
 class DesktopCompletionTest {
@@ -37,6 +38,16 @@ class DesktopCompletionTest {
         var handshake=new HttpRequestException("Transport failed",new WebException("TLS",WebExceptionStatus.SecureChannelFailure));
         Require(Completion.IsTlsFailure(handshake),"Nested TLS handshake error");
         Require(!Completion.IsTlsFailure(new WebException("DNS",WebExceptionStatus.NameResolutionFailure)),"DNS misclassified as TLS");
+        var parser=new JavaScriptSerializer();
+        var responses=Vendor.Find("openai");
+        var fenced=parser.DeserializeObject("{\"output_text\":\"  ~~~py\\r\\n    return a + b\\r\\n~~~\\n\"}");
+        Require(Completion.Extract(responses,fenced)=="    return a + b","Code fence or indentation");
+        foreach(var invalid in new[]{"{\"output_text\":\"~~~py\\npartial\"}","{\"error\":{\"message\":\"not code\"}}"}) {
+            try{Completion.Extract(responses,parser.DeserializeObject(invalid));throw new Exception("Invalid response accepted");}
+            catch(InvalidDataException){}
+        }
+        var wrongShape=parser.DeserializeObject("{\"choices\":[{\"message\":{\"content\":{\"untrusted\":\"text\"}}}]}");
+        Require(Completion.Extract(Vendor.Find("glm"),wrongShape)=="","Non-text object used as suggestion");
         string tmp=Path.Combine(Path.GetTempPath(),"LabCompute-ai-qa-"+Guid.NewGuid().ToString("N"));
         string synthetic=Guid.NewGuid().ToString("N");
         try{

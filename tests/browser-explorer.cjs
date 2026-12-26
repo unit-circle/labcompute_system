@@ -64,6 +64,34 @@ withPortalBrowser(async(browser,base)=>{
  assert.equal(await download.text(),'print(2)');
  await page.locator('.topbar [data-act=language],.topbar [data-action=language]').first().click();
  await page.getByText('New folder',{exact:true}).waitFor();await shot('files-en');
+ // Exercise the Linux-only UI with a synthetic inventory on all browser-test hosts.
+ await page.route('**/api/ops/workspace',r=>r.fulfill({json:{system_files:true}}));
+ await page.route('**/api/ops/directories**',r=>{
+   const query=new URL(r.request().url()).searchParams,path=query.get('path');
+   assert.equal(r.request().method(),'GET');
+   if(path==='/root')return r.fulfill({status:403,json:{detail:'Protected'}});
+   const names=path==='/'?['home','root']:path==='/home'?['student']:[];
+   const entries=names.map(name=>({name,kind:'folder',mode:'drwxr-xr-x',size:null,mtime:1700000000}));
+   if(!query.has('folders'))entries.push({name:'.hidden',kind:'file',mode:'-rw-------',size:3,mtime:1700000000});
+   return r.fulfill({json:{path,entries,next:null}});
+ });
+ await page.goto(base+'/#explorer');
+ await explorer.locator('.fs-results').waitFor();
+ assert.equal(await explorer.locator('[data-op=delete],[data-op=upload],[data-op=rename],a[download]').count(),0);
+ await explorer.locator('[data-dir="/home"]').click();
+ await explorer.locator('.fs-twigs a[title="/home/student"]').click();
+ const address=explorer.locator('.fs-address input');
+ await explorer.locator('.fs-address input[value="/home/student"]').waitFor();
+ await explorer.locator('[data-op=details]').click();
+ await explorer.locator('.fs-node code').getByText('-rw-------').waitFor();
+ await explorer.locator('.fs-hidden input').uncheck();
+ assert.equal(await explorer.locator('.fs-node').count(),0);
+ await address.fill('/root');await address.press('Enter');
+ await explorer.locator('.fs-empty').getByText(/restricted/).waitFor();
+ await explorer.locator('.file-crumbs .btn').click();
+ await explorer.locator('.fs-address input[value="/"]').waitFor();
+ await explorer.locator('nav a[href*="'+project.id+'"]').click();
+ await item('main.py').waitFor();
  assert.deepEqual(errors,[]);await ctx.close();
  console.log('PASS explorer upload, sort, filter, create, rename, delete, personal edit and download.');
 },{personalFiles:true}).catch(e=>{console.error(e.stack);process.exitCode=1});

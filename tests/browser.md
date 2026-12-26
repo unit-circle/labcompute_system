@@ -10,6 +10,12 @@
 
 文件交互另有两组正式页面测试。运行 `node tests/browser-editor-recovery.cjs` 验证编辑器冲突中的另存与重载、Windows 换行、上传后切换页面和会话过期时草稿的保留。运行 `node tests/browser-previews.cjs` 验证整页图片、日志开头与末尾、模型文件原件下载、确认删除和手机宽度布局。
 
+运行 `node tests/browser-ownership.cjs` 验证群主交接、旧会话失效和成员可见的操作。运行 `node tests/browser-updates.cjs` 验证应用更新页的中英文界面、进度和异常提示。这组浏览器测试模拟桌面端消息，不会下载安装包。Windows 下还可以运行 `./tests/native-desktop-editor.ps1 -Installer <安装包路径>`，从安装包提取客户端，使用隔离的 WebView2 用户目录验证版本读取、账号隔离和编辑器交互。
+
+在 Windows 上运行 `./tests/desktop-update.ps1` 检查版本判断、下载校验、取消、启动交接与安装回滚。已有两份可信的本地安装包时，可加 `-PreviousInstaller <旧安装包路径> -InstallerPath <新安装包路径>`，用临时目录验证实际安装包之间的升级和快捷方式切换。可选的 `-CheckOfficialFeed` 会访问 GitHub 读取稳定版元数据。测试不会更改当前用户的工作台安装。
+
+运行 `node tests/browser-typography.cjs` 验证界面字体切换、旧外观设置兼容、刷新后保留选择、键盘操作和窄屏排版。
+
 如果 Playwright 或浏览器使用外部安装路径，可以在当前 PowerShell 会话中指定：
 
 ```powershell

@@ -4,11 +4,29 @@ const path=require('node:path');
 const fs=require('node:fs/promises');
 const {spawn}=require('node:child_process');
 const {once}=require('node:events');
+const {createServer}=require('node:http');
 const {withPortalBrowser,newPassword}=require('./browser-smoke.cjs');
 
 withPortalBrowser(async(browser,base,server)=>{
   const contexts=[],headers={Origin:base,'X-LabCompute':'1'};
   const profile=await fs.mkdtemp(path.join(path.dirname(server.runtimeConfig),'webview-profile-'));
+  // Only the disposable WebView profile uses this loopback fixture, never a real AI provider.
+  const probes=[];
+  const provider=createServer(async(req,res)=>{
+    try{
+      if(req.method!=='POST'||req.url!=='/fixture-completion'||req.headers.authorization!=='Bearer disposable-local-probe'){
+        res.writeHead(403).end();return;
+      }
+      let body='';
+      for await(const chunk of req)body+=chunk;
+      const {model,prompt,suffix}=JSON.parse(body);
+      if(model!=='loopback-test'||!prompt||typeof suffix!=='string'){res.writeHead(400).end();return}
+      probes.push(prompt.endsWith('    return ')?'test':prompt.endsWith('# local probe ')?'editor':'other');
+      res.setHeader('Content-Type','application/json');
+      res.end(JSON.stringify({choices:[{text:'NATIVE_COMPLETION'}]}));
+    }catch{res.writeHead(400).end()}
+  });
+  provider.listen(0,'127.0.0.1');await once(provider,'listening');
   try{
     async function actor(name){
       const context=await browser.newContext();contexts.push(context);
@@ -23,7 +41,7 @@ withPortalBrowser(async(browser,base,server)=>{
     await second.post('/auth/login',{username:second.credentials.username,password:temporary});
     await second.post('/auth/password',{current_password:temporary,new_password:second.credentials.password});
     await second.post('/auth/login',second.credentials);
-    const fixture={server:base+'/'};
+    const fixture={server:base+'/',ai:'http://127.0.0.1:'+provider.address().port+'/fixture-completion'};
     for(const [prefix,a] of [['first',first],['second',second]]){
       const p=await (await a.post('/projects',{name:'双臂协同装配'})).json();
       const files={
@@ -51,6 +69,9 @@ withPortalBrowser(async(browser,base,server)=>{
     const exe=process.env.LABCOMPUTE_NATIVE_TEST_EXE||path.join(__dirname,'../.build/desktop/DesktopEditorWindowTest.exe');
     const app=spawn(exe,[profile],{cwd:path.dirname(exe),stdio:['pipe','inherit','inherit'],windowsHide:true});
     const ending=once(app,'exit');app.stdin.end(JSON.stringify(fixture)+'\n');
-    const [status]=await ending;assert.equal(status,0);
-  }finally{await Promise.all(contexts.map(c=>c.close()))}
+    const [status]=await ending;
+    if(status!==0)console.error('AI fixture requests:',probes);
+    assert.equal(status,0);
+    assert.ok(probes.includes('test')&&probes.includes('editor'),'Missing native probe or completion request');
+  }finally{provider.close();provider.closeAllConnections();await Promise.all(contexts.map(c=>c.close()))}
 }).catch(error=>{console.error(error.message);process.exitCode=1});

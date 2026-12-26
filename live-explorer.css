@@ -1,0 +1,93 @@
+/* Directory navigation and file views use a common address bar. */
+.stage main .file-browser{--fs-row:32px;grid-template-columns:clamp(188px,19%,252px) minmax(0,1fr);border-radius:14px;box-shadow:0 6px 22px #0e304307}
+.file-browser .file-body{padding:15px 17px 11px;display:flex;flex-direction:column;min-width:0}
+.file-browser>nav{display:block;min-width:0;padding:12px;background:var(--raised);max-height:max(560px,calc(100dvh - 188px));overflow:auto;scrollbar-width:thin}
+.file-browser>nav h3,.file-browser>nav a+h3{margin:12px 0 5px;padding:9px 6px 3px;border-top:1px solid var(--line);font-size:12px;color:var(--soft)}
+.file-browser>nav h3:first-child{border:none;margin-top:0;padding-top:3px}
+.file-browser>nav a{display:flex;align-items:center;min-width:0;gap:8px;padding:4px 7px;min-height:var(--fs-row);font-weight:500;font-size:13px;line-height:1.35}
+.file-browser>nav a span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fs-host>a:first-child{font-size:14px;font-weight:650;padding:8px;color:var(--control);background:var(--panel);border:1px solid var(--line);margin-bottom:7px}
+.fs-host>a code{margin-left:auto}
+.fs-host>a:first-child[aria-current]{background:var(--selected);color:var(--selected-ink);border-color:transparent}
+.fs-roots{position:relative;overflow:auto;max-height:clamp(174px,29vh,310px);scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+.fs-branch>div:first-child,.fs-switch,.fs-parts,.fs-address,.fs-hidden,.file-location{display:flex;align-items:center}
+.fs-branch>div:first-child a{padding:3px;gap:6px;flex:1}
+.fs-branch>div.fs-on-path{background:var(--selected);border-radius:6px}
+.fs-twigs{margin-inline-start:11px;padding-inline-start:6px;border-inline-start:1px solid var(--line);min-width:118px}
+.fs-twigs small,.fs-roots small{display:block;color:var(--soft);padding:6px 3px;font-size:12px;white-space:normal}
+.file-browser .fs-icon,.file-browser .file-crumbs .btn{display:inline-grid;place-items:center;flex:none;cursor:pointer;width:32px;height:32px;min-height:0;min-width:0;padding:0;margin:0;border-radius:7px;color:var(--control);background:none;border:1px solid transparent}
+.file-browser .fs-icon:disabled{opacity:.42;cursor:default}
+.file-browser .fs-icon:not(:disabled):hover{background:var(--selected);color:var(--accent)}
+.fs-branch button.fs-icon{width:21px;height:24px}
+.fs-branch button.fs-icon svg{width:14px;height:14px}
+.fs-branch button[aria-expanded=true] svg{transform:rotate(90deg)}
+.fs-art{display:block;width:23px;height:21px;flex:none}
+.file-browser .file-crumbs{display:flex;flex-wrap:nowrap;gap:7px;margin:0;padding:0;border:0}
+.fs-address{flex:1;min-width:0;background:var(--input);padding:2px 3px 2px 11px;gap:8px;color:var(--accent);border:1px solid var(--button-line);border-radius:8px}
+.fs-address:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px var(--selected)}
+.fs-address input{outline:none;background:transparent;border:none;flex:1;min-width:0;min-height:32px;padding:0;color:var(--text);font:500 14px/1.4 var(--mono)}
+.fs-parts{overflow:auto;flex-wrap:nowrap;gap:3px;font-size:13px;margin-top:7px;color:var(--soft);white-space:nowrap;scrollbar-width:thin}
+.fs-parts a{font-weight:550;color:var(--soft);padding:4px 6px;text-decoration:none}
+.fs-parts svg{width:13px;height:13px}
+.fs-parts a[aria-current]{color:var(--accent)}
+.file-browser .file-commands{padding:12px 0;margin-bottom:0}
+.file-browser .file-commands .btn{min-height:34px;font-size:13px;padding:6px 10px}
+.file-browser .catalog-search{height:34px;border-radius:8px;min-width:120px;gap:6px;font-size:13px}
+.fs-hidden{font-size:13px;font-weight:500;gap:7px;color:var(--control);cursor:pointer}
+.file-commands .fs-hidden input{width:15px;height:15px;accent-color:var(--accent);margin:0}
+.fs-switch{gap:1px;padding:2px;background:var(--muted-surface);border:1px solid var(--line);border-radius:8px;margin-inline-start:6px}
+.fs-switch .fs-icon{height:28px;width:34px;border-radius:5px}
+.fs-switch .fs-icon[aria-pressed=true]{background:var(--panel);box-shadow:0 1px 4px #08162523;color:var(--accent)}
+.fs-results,.file-browser .file-scroll{min-height:255px;max-height:max(300px,calc(100dvh - 370px));flex:1 1 auto;overflow:auto;border-block:1px solid var(--line);scrollbar-width:thin}
+.fs-node{position:relative;min-width:0;color:var(--soft);font-size:13px}
+.fs-node:hover,.fs-node:focus-within{background:var(--raised)}
+.fs-node.fs-active{background:var(--selected);color:var(--accent)}
+.fs-node .fs-item{display:flex;align-items:center;flex:1;min-width:0;width:100%;height:100%;gap:9px;background:none;border:0;color:var(--text);font:550 14px/1.35 var(--font);text-decoration:none;cursor:pointer;padding:0;text-align:left}
+.fs-item span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+.fs-results[data-layout=icons]{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(120px,100%),1fr));gap:8px;align-content:start;padding:14px 0}
+.fs-results[data-layout=icons] .fs-node{border-radius:10px}
+.fs-results[data-layout=icons] :is(.fs-columns,.fs-node>span,.fs-node>time,.fs-node>code){display:none}
+.fs-results[data-layout=icons] .fs-item{flex-direction:column;justify-content:start;padding:8px 4px 10px;gap:6px;text-align:center}
+.fs-results[data-layout=icons] .fs-item span{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.fs-results[data-layout=icons] .fs-art{width:62px;height:55px;filter:drop-shadow(0 2px 2px #1b405719)}
+.fs-results[data-layout=icons] .fs-icon{position:absolute;top:1px;right:0;opacity:0;width:26px;height:26px}
+.fs-results[data-layout=icons] :is(.fs-node:hover,.fs-node:focus-within) .fs-icon{opacity:1;background:var(--panel)}
+.fs-results[data-layout=details] :is(.fs-node,.fs-columns){display:grid;grid-template-columns:minmax(0,1fr) 112px 104px 150px 83px 30px;align-items:center;gap:8px;min-height:40px;border-bottom:1px solid var(--line);padding:1px 7px}
+.fs-results[data-layout=details] .fs-columns{font-size:12px;font-weight:600;color:var(--soft);background:var(--raised);min-height:34px;position:sticky;top:0;z-index:1}
+.fs-results[data-layout=details] :nth-child(5):is(span){text-align:end}
+.fs-results code{font-size:12px}
+.fs-empty,.fs-next{grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:9px;padding:26px;color:var(--soft);font-size:14px}
+.file-browser .fs-next{color:var(--accent);font-weight:600;padding:8px 10px}
+.file-browser .file-status{margin-top:10px;gap:6px}
+.file-browser .file-status p{font-size:12px;overflow-wrap:anywhere;gap:6px}
+.file-location svg{width:14px}
+.file-browser .file-scroll :is(th,td){padding-block:5px}
+.file-browser .file-scroll th{padding-block:8px}
+.file-browser .file-scroll td div .file-action{padding:4px;min-width:29px;min-height:29px}
+.file-browser .file-scroll .file-action span{display:none}
+.file-browser .file-scroll .fs-art{width:26px;height:24px}
+@container(max-width:830px){
+ .fs-results[data-layout=details] :is(.fs-node,.fs-columns){grid-template-columns:minmax(0,1fr) 96px 146px 76px 30px}
+ .fs-results[data-layout=details] :is(.fs-node,.fs-columns)>:nth-child(2){display:none}
+}
+@container(max-width:650px){
+ .fs-results[data-layout=details] :is(.fs-node,.fs-columns){grid-template-columns:minmax(0,1fr) 90px 76px 30px}
+ .fs-results[data-layout=details] :is(.fs-node,.fs-columns)>:nth-child(4){display:none}
+}
+@container(max-width:470px){
+ .fs-results[data-layout=details] :is(.fs-node,.fs-columns){grid-template-columns:minmax(0,1fr) 70px 30px}
+ .fs-results[data-layout=details] :is(.fs-node,.fs-columns)>:nth-child(3){display:none}
+ .fs-results[data-layout=icons]{grid-template-columns:repeat(auto-fill,minmax(86px,1fr));gap:3px}
+ .fs-results[data-layout=icons] .fs-art{width:47px;height:42px}
+ .fs-address>svg{display:none}
+}
+@media(max-width:770px){
+ .stage main .file-browser{grid-template-columns:minmax(0,1fr)}
+ .file-browser>nav{display:flex;flex-wrap:nowrap;overflow-x:auto;padding:7px;gap:7px}
+ .file-browser>nav h3,.file-browser>nav a+h3,.fs-roots{display:none}
+ .file-browser>nav a{flex:none}
+ .fs-host>a:first-child{margin-bottom:0;padding-block:4px}
+ .file-browser .file-body{padding:10px}
+ .fs-results,.file-browser .file-scroll{max-height:max(350px,calc(100dvh - 370px))}
+}
+@media(hover:none){.fs-results[data-layout=icons] .fs-icon{opacity:1;color:var(--soft)}}

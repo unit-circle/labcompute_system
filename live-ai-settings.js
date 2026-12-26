@@ -14,6 +14,7 @@ export function mountAiSettings(shell,signal,account){
    local:t('无法读写本机 AI 设置，请重试。','Cannot access local AI settings. Please retry.'),
    tls:t('安全连接失败，请检查代理或证书。','Check your proxy or TLS certificate.'),
    request:t('请求失败或超时，请检查网络和请求地址。','Check your network and endpoint. The request failed or timed out.'),
+   invalid:t('返回内容不是有效的代码补全，请核对接口格式。','Invalid completion response. Check the API format.'),
    empty:t('连接成功，但模型没有返回补全内容。','Connected, but no completion was returned.')
  };
  function send(type,fields={}){
@@ -92,7 +93,7 @@ export function mountAiSettings(shell,signal,account){
    };
    form.oninput=()=>status('');
    form.querySelector('[data-official]').onclick=()=>{f.endpoint.value=options().chat?vendor().chatUrl:vendor().official;destination();status('')};
-   form.querySelector('[data-undo]').onclick=()=>{clearTimeout(lookup);render(settings)};
+   form.querySelector('[data-undo]').onclick=()=>{clearTimeout(lookup);secret.value='';render(settings)};
    signal.addEventListener('abort',()=>{clearTimeout(lookup);secret.value=''},{once:true});
    async function apply(test){
      const lock=form.querySelector('fieldset');
@@ -101,7 +102,9 @@ export function mountAiSettings(shell,signal,account){
      status(test?t('正在测试…','Testing…'):t('正在保存…','Saving…'));
      try{
        const data=await send(test?'ai-form-test':'ai-form-save',{...options(),model:f.model.value.trim(),enabled:f.enabled.checked,erase:f.erase.checked,replacement:secret.value});
-       if(test)status(t('测试通过，已收到补全。','Completion received.'));
+       if(test)status(t('测试通过，已收到补全。','Completion received.')+
+         (data.characters?t('共 '+data.characters+' 个字符。',' '+data.characters+' characters.'):'')+
+         t('保存并启用后，在编辑器点「立即补全」，按 Tab 接受建议。',' Save and enable, then click Suggest in the editor. Press Tab to accept.'));
        else{
          clearTimeout(lookup);secret.value='';render(data.settings);
          if(panel.isConnected)panel.querySelector('[role=status]').textContent=t('设置已保存','Settings saved');

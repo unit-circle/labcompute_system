@@ -1,4 +1,4 @@
-import {endpoint,esc,field,t,val} from './live-base.js';
+import {endpoint,esc,field,t,val,modal} from './live-base.js';
 
 const catalogue=[
   ['chip-tray','芯片托盘与吸嘴','Chip tray and vacuum nozzle'],
@@ -57,4 +57,38 @@ export function updateCoverPicker(form){
 export function selectedCover(value){
   if(!value||value==='__upload')return null;
   return value.startsWith('art:')?{art:value.slice(4)}:{image_id:value};
+}
+
+export function mountGallery(shell){
+  const tiles=[...shell.querySelectorAll('.cover-tile')];
+  for(const [index,tile] of tiles.entries()){
+    const image=tile.querySelector('img');
+    const open=document.createElement('button');
+    open.type='button';open.className='show-cover';
+    open.setAttribute('aria-label',t('放大查看 ','Enlarge ')+tile.querySelector('h3').textContent);
+    image.replaceWith(open);open.append(image);
+    open.addEventListener('click',()=>modal({
+      name:t('封面预览','Cover preview'),
+      fields:'<div class="cover-view"><img alt=""><footer><button type="button" class="btn" data-step="-1">'+t('上一张','Previous')+'</button><span aria-live="polite"></span><button type="button" class="btn" data-step="1">'+t('下一张','Next')+'</button></footer></div>',
+      init(dialog){
+        let at=index;
+        const viewer=dialog.querySelector('.cover-view');
+        function show(step){
+          at=(at+step+tiles.length)%tiles.length;
+          viewer.querySelector('img').src=tiles[at].querySelector('img').src;
+          viewer.querySelector('span').textContent=tiles[at].querySelector('h3').textContent+' · '+(at+1)+' / '+tiles.length;
+        }
+        viewer.querySelectorAll('button').forEach(button=>{
+          button.disabled=tiles.length<2;
+          button.onclick=()=>show(Number(button.dataset.step));
+        });
+        viewer.onkeydown=event=>{
+          if(event.key==='ArrowRight'||event.key==='ArrowLeft'){
+            event.preventDefault();show(event.key==='ArrowRight'?1:-1);
+          }
+        };
+        show(0);
+      }
+    }));
+  }
 }

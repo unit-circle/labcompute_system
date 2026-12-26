@@ -58,12 +58,15 @@ export const serviceMessage=value=>prefs.lang==='zh'&&Object.hasOwn(messages,val
 export class ApiError extends Error {
   constructor(status,message){super(message);this.status=status}
 }
+let uploads=0;
+export const uploading=()=>uploads>0;
 export async function api(path,{method='GET',body,raw,query,signal,idempotencyKey}={}){
   const headers={Accept:'application/json'};
   if(method!=='GET')headers['X-LabCompute']='1';
   if(idempotencyKey)headers['Idempotency-Key']=idempotencyKey;
   if(body!==undefined)headers['Content-Type']='application/json';
   let response;
+  if(raw!=null)uploads++;
   try{
     response=await fetch(endpoint(path,query),{method,body:body===undefined?raw:JSON.stringify(body),headers,
       signal,credentials:'same-origin',cache:'no-store',redirect:'error'});
@@ -71,6 +74,7 @@ export async function api(path,{method='GET',body,raw,query,signal,idempotencyKe
     if(signal?.aborted)throw error;
     throw new ApiError(0,t('无法连接服务器。请检查网络后重试。','Could not reach the server. Check your connection and try again.'));
   }
+  finally{if(raw!=null)uploads--}
   if(response.status===204)return null;
   let result;
   try{result=await response.json()}catch{throw new ApiError(response.status,t('服务器未返回有效的 API 响应。','The server did not return a valid API response.'))}
@@ -94,7 +98,24 @@ export const projectPath = id=>'/projects/'+encodeURIComponent(id);
 export const hashLink=(view,params={})=>'#'+view+(Object.keys(params).length?'?'+new URLSearchParams(params):'');
 export const roleName=role=>({owner:t('群主','Owner'),admin:t('管理员','Administrator'),member:t('成员','Member')})[role]??role;
 export const title=(label,sub='',controls='')=>'<header class="pagehead"><div><h1>'+esc(label)+'</h1>'+(sub?'<p>'+esc(sub)+'</p>':'')+'</div><div class="actions">'+controls+'</div></header>';
-export const btn=(action,label,id='',primary=false,extra='')=>'<button type="button" class="btn'+(primary?' primary':'')+'" data-action="'+esc(action)+'" data-id="'+esc(id)+'" '+extra+'>'+esc(label)+'</button>';
+const actionPaths={
+  refresh:'M20 10a8 8 0 0 0-14-3L3 10m0-6v6h6m-5 4a8 8 0 0 0 14 3l3-3m0 6v-6h-6',
+  plus:'M5 12h14M12 5v14',
+  upload:'M12 16V3M7 8l5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5',
+  terminal:'M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2M6 9l3 3-3 3m7 0h4',
+  notebook:'M6 3h13q1 0 1 1v16q0 1-1 1H6z M3 7h5m-5 5h5m-5 5h5 M12 9l4 3-4 3z',
+  change:'M3 8h17l-4-4M21 16H4l4 4',
+  folder:'M3 18V6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2M9 13h6m-3-3v6',
+  run:'M6 5l12 7-12 7z'
+};
+const actionMarks={
+  refresh:'refresh','ops-network-refresh':'refresh','connect-retry':'refresh','project-new':'plus',
+  'account-new':'plus','file-new':'plus','folder-new':'folder','file-upload':'upload','file-run':'run',
+  'gallery-upload':'upload','pkg-import':'upload','pkg-terminal':'terminal','pkg-shared-command':'terminal',
+  'pkg-runtime':'change','job-board-start':'notebook','jupyter-terminal':'terminal','job-new':'plus'
+};
+const actionMark=action=>Object.hasOwn(actionMarks,action)?'<svg class="action-mark" width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="'+actionPaths[actionMarks[action]]+'"/></svg>':'';
+export const btn=(action,label,id='',primary=false,extra='')=>'<button type="button" class="btn'+(primary?' primary':'')+'" data-action="'+esc(action)+'" data-id="'+esc(id)+'" '+extra+'>'+actionMark(action)+esc(label)+'</button>';
 export const link=(href,label,primary=false)=>'<a class="btn'+(primary?' primary':'')+'" href="'+esc(href)+'">'+esc(label)+'</a>';
 export const empty=message=>'<div class="live-empty">'+esc(message)+'</div>';
 export const errorBox=message=>'<div class="live-problem" role="alert">'+esc(message)+'</div>';
@@ -113,7 +134,10 @@ export const humanBytes=n=>{
 export const localTime=v=>{
   if(v===null||v===undefined||v==='')return '—';
   const date=new Date(typeof v==='number'&&v<1e12?v*1000:v);
-  return Number.isNaN(date.valueOf())?'—':date.toLocaleString(prefs.lang==='en'?'en-GB':'zh-CN',{hour12:false});
+  if(Number.isNaN(date.valueOf()))return '—';
+  const digits=n=>String(n).padStart(2,'0');
+  return [date.getFullYear(),digits(date.getMonth()+1),digits(date.getDate())].join('-')+' '+
+    [date.getHours(),date.getMinutes(),date.getSeconds()].map(digits).join(':');
 };
 export function external(href,label){
   try{

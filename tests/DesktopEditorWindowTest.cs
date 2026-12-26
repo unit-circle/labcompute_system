@@ -36,7 +36,7 @@ class DesktopEditorWindowTest {
     static async Task<bool> IsTrue(string expression) {
         return await view.CoreWebView2.ExecuteScriptAsync("Boolean("+expression+")")=="true";
     }
-    static async Task Enter(string name) {
+    static async Task Enter(string name,bool enabled=false) {
         var core=view.CoreWebView2;
         var jar=core.CookieManager;jar.DeleteAllCookies();
         var cookie=jar.CreateCookie("labcompute_session",fixture[name+"Session"],server.Host,"/api");
@@ -45,7 +45,51 @@ class DesktopEditorWindowTest {
         // the previous in-memory portal identity.
         core.Navigate(server.AbsoluteUri+"?qa="+name+"#editor?id="+Uri.EscapeDataString(fixture[name+"Project"])+"&path=main.py");
         await Wait("Monaco in "+name,()=>Visible("document.querySelector('.monaco-editor .view-lines') && location.search==='?qa="+name+"'"));
-        await Wait("native AI bridge for "+name,()=>Visible("document.querySelector('[data-ide=ai]')?.textContent.includes('关闭')"));
+        await Wait("native AI bridge for "+name,()=>Visible("document.querySelector('[data-ide=ai]')?.textContent.includes('"+(enabled?"开启":"关闭")+"')"));
+    }
+    static async Task CheckInlineCompletion() {
+        var core=view.CoreWebView2;
+        var endpoint=new Uri(fixture["ai"]);
+        if(endpoint.Host!="127.0.0.1" || endpoint.Scheme!="http")throw new Exception("Loopback AI fixture required");
+        await core.ExecuteScriptAsync(@"{
+            const f=document.querySelector('.ai-inline'),input=f.elements.endpoint;
+            f.elements.provider.value='deepseek';
+            f.elements.provider.dispatchEvent(new Event('change'));
+            input.value="+Json.Serialize(endpoint.AbsoluteUri)+@";
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+            f.elements.model.value='loopback-test';
+            f.querySelector('[data-secret]').value='disposable-local-probe';
+            f.elements.enabled.checked=true;
+            f.querySelector('[data-probe]').click();
+        }");
+        await Wait("local provider response",()=>Visible("document.querySelector('.ai-inline [role=status]')?.textContent.includes('测试通过')"));
+        await core.ExecuteScriptAsync("document.querySelector('.ai-inline').requestSubmit()");
+        await Wait("save loopback test settings",()=>Visible("document.querySelector('.ai-inline [role=status]')?.textContent.includes('已保存')"));
+        await Enter("first",true);
+        await core.ExecuteScriptAsync(@"(async()=>{
+            const m=await import('/ide-assets/editor.js'),e=m.editor.getEditors()[0];
+            const doc=e.getModel();window.probeEditor=e;window.probeOriginal=doc.getValue();
+            doc.setValue(probeOriginal+'# local probe ');
+            e.setPosition(doc.getPositionAt(doc.getValueLength()));
+            e.revealPositionInCenter(e.getPosition());
+            e.focus();
+            document.querySelector('[data-ide=ai-trigger]').click();
+        })()");
+        bool timedOut=false;
+        try {
+            await Wait("native inline suggestion",()=>Visible("document.querySelector('.ghost-text-decoration') && document.querySelector('[data-ide=ai]').dataset.state==='ready'"),7);
+        }catch{timedOut=true;}
+        if(timedOut){
+            Console.Error.WriteLine(await core.ExecuteScriptAsync("JSON.stringify({status:document.querySelector('[data-ide=ai]')?.textContent,state:document.querySelector('[data-ide=ai]')?.dataset.state,focus:window.probeEditor?.hasTextFocus(),suggestion:!!document.querySelector('.ghost-text-decoration')})"));
+            throw new Exception("Native inline suggestion timed out.");
+        }
+        await core.ExecuteScriptAsync("probeEditor.trigger('keyboard','editor.action.inlineSuggest.commit',{})");
+        await Wait("native completion accepted",()=>Visible("probeEditor.getValue().endsWith('# local probe NATIVE_COMPLETION')"));
+        await core.ExecuteScriptAsync("probeEditor.getModel().setValue(probeOriginal)");
+        await Settings();
+        await core.ExecuteScriptAsync("document.querySelector('.ai-inline').elements.erase.click();document.querySelector('.ai-inline').requestSubmit()");
+        await Wait("remove loopback key",()=>Visible("document.querySelector('.ai-inline').elements.erase.parentElement.hidden"));
+        Console.WriteLine("PASS local AI provider: settings test, native WebView2 request, rendered Monaco suggestion and acceptance.");
     }
     static async Task Settings() {
         await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('[data-ide=ai]').click()");
@@ -106,14 +150,29 @@ class DesktopEditorWindowTest {
             throw new Exception("First profile model or masked key status lost");
         await core.ExecuteScriptAsync("document.querySelector('.ai-inline').elements.erase.click();document.querySelector('.ai-inline').requestSubmit()");
         await Wait("removed disposable key",()=>Visible("document.querySelector('.ai-inline').elements.erase.parentElement.hidden"));
+        await CheckInlineCompletion();
         await core.ExecuteScriptAsync("location.hash='explorer'");
         await Wait("native file explorer",()=>Visible("document.querySelector('.file-browser tbody')?.innerText.includes('main.py')"));
         await core.ExecuteScriptAsync("document.querySelector('.file-browser tbody a[href*=main]').click()");
         await Wait("explorer to Monaco",()=>Visible("location.hash.includes('from=explorer') && document.querySelector('.monaco-editor .view-lines')"));
         await core.ExecuteScriptAsync("document.querySelector('[data-act=editorback]').click()");
         await Wait("Monaco to explorer",()=>Visible("document.querySelector('.file-browser tbody')?.innerText.includes('main.py')"));
+        await core.ExecuteScriptAsync("location.hash='appearance'");
+        await Wait("interface typeface",()=>Visible("document.querySelector('.font-chooser [value=deng]:checked')"));
+        await core.ExecuteScriptAsync("document.querySelector('.font-chooser [value=serif]').click()");
+        await Wait("heading preview",()=>Visible("getComputedStyle(document.querySelector('main h1')).fontFamily.includes('Noto Serif')"));
+        Console.WriteLine("PASS packaged WebView2 font selection and live heading preview.");
+        // Use the version of the actual application loaded from Setup. This test
+        // runs outside a registered installation and must never offer to install.
+        var version=window.GetType().Assembly.GetName().Version.ToString(3);
+        await core.ExecuteScriptAsync("location.hash='updates'");
+        await Wait("native update bridge",()=>Visible(
+            "document.querySelector('[data-update-panel] [data-current]')?.textContent==="+Json.Serialize("v"+version)+
+            " && document.querySelector('[data-check]:enabled') && document.querySelector('[data-manual]')?.hidden===false"+
+            " && document.querySelector('[data-install]')?.hidden===true"));
+        Console.WriteLine("PASS packaged WebView2 read LabCompute v"+version+" with portable update guard. No downloads.");
         view.CoreWebView2.CookieManager.DeleteAllCookies();
-        Console.WriteLine("PASS shipped WinForms/WebView2 window, project Monaco, file explorer, inline AI settings, masked key and isolation between two accounts. No provider calls.");
+        Console.WriteLine("PASS shipped WinForms/WebView2 window, project Monaco, file explorer, inline AI settings, masked key and isolation between two accounts. No external provider calls.");
     }
     [STAThread] static int Main(string[] args) {
         int code=1;

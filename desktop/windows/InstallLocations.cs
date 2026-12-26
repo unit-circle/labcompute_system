@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 
 namespace LabCompute.Desktop {
     static class InstallLocations {
+        internal const string WorkspaceMutexPrefix=@"Local\LabCompute.ManagedWorkspace.";
         internal static string UserData {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"LabCompute","Desktop"); }
         }

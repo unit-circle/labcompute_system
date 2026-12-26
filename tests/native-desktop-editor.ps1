@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 if (-not $Installer) { $Installer = Join-Path $root '.build\release\LabCompute-Setup-x64.exe' }
 $setupPath = (Resolve-Path -LiteralPath $Installer).Path
-$scratch = Join-Path $root ('.build\desktop-window-test-' + [guid]::NewGuid().ToString('N'))
+$parent = if ($env:LABCOMPUTE_TEST_TMP) { $env:LABCOMPUTE_TEST_TMP } else { [IO.Path]::GetTempPath() }
+$scratch = Join-Path $parent ('desktop-window-test-' + [guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($scratch)
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $setup = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($setupPath))

@@ -1,10 +1,14 @@
+import {mountGallery} from './live-project-covers.js';
 import {explorerView,explorerRoots,selectedRoot,mountExplorer} from './live-explorer.js';
+import {mountUpdates} from './live-updates.js';
+import {dashboard,mountChassis,rememberEditor} from './live-workbench.js';
 import {mountAiSettings} from './live-ai-settings.js';
 import {pages as views,allowed,inMenu,isOps,navigation,pageIcon,groupName,settingsView,mountNetworkSettings,desktopClient} from './live-navigation.js';
 import {prefs,applyAppearance} from './appearance.js';
 import {mountArt} from './art.js';
-import {api,endpoint,projectPath,t,esc,title,btn,link,hashLink,empty,errorBox,field,input,modal,modalActive,closeModal,toast,roleName,controls,paint,canManageLab} from './live-base.js';
-import {projectsView,projectCards,filesView,cover,kindName,projectAction,parentPath,preferenceLabel} from './live-project.js';
+import {api,endpoint,projectPath,t,esc,title,btn,link,hashLink,empty,errorBox,field,input,modal,modalActive,closeModal,toast,roleName,controls,paint} from './live-base.js';
+import {filesView,projectFrame,mountProject} from './live-studio.js';
+import {projectsView,projectAction,parentPath} from './live-project.js';
 import {openEditor,renderLiveEditor,runActiveFile,editorInput,editorAction,editorPath,dirty,clearDraft} from './live-editor.js';
 import {resourceView,refreshResources,jobsView,jupyterView,computeAction,dashboardMetrics,sessionDirectory} from './live-compute.js';
 import {packageView,galleryView,assetsAction,filterCatalog} from './live-assets.js';
@@ -35,10 +39,11 @@ function shellFrame(route,content,project){
   const active=route.view==='project'?'projects':route.view;
   const who='<span class="avatar">'+esc(user.id.slice(0,2).toUpperCase())+'</span><span class="identity-info"><strong>'+esc(user.label||user.id)+'</strong><small>'+roleName(user.role)+'</small></span>';
   const label=project?.name??(views[active]?t(...views[active]):t('工作区','Workspace'));
-  return '<aside class="sidebar">'+logo()+navigation(active,user)+'<div class="sidebottom tree-settings"><a class="prefs-link" href="#profile" aria-label="'+t('个人设置','Preferences')+'">'+pageIcon('settings')+'</a><button type="button" class="identity" data-action="identity">'+who+'</button></div></aside>'+
-    '<button type="button" class="scrim" data-action="menu" aria-label="'+t('收起导航','Close navigation')+'"></button><div class="stage"><header class="topbar"><button type="button" class="iconbtn live-mobile" data-action="menu" aria-label="'+t('打开导航','Open navigation')+'">☰</button>'+
-    '<div class="crumb">'+(groupName(active)||t('工作台','Workbench'))+' <span aria-hidden="true">›</span> <b>'+esc(label)+'</b></div><div class="topright">'+controls()+
-    '<button type="button" class="search-short" data-action="search"><span>'+t('搜索','Search')+'</span><kbd>Ctrl K</kbd></button></div></header><main id="main" tabindex="-1">'+content+'</main></div>';
+  return '<aside class="sidebar"><a class="brand-home" href="#home">'+logo()+'</a>'+navigation(active,user)+'<div class="sidebottom tree-settings"><a class="prefs-link" href="#profile" aria-label="'+t('个人设置','Preferences')+'">'+pageIcon('settings')+'</a><button type="button" class="identity" data-action="identity">'+who+'</button></div></aside>'+
+    '<button type="button" class="scrim" data-action="menu" aria-label="'+t('收起导航','Close navigation')+'"></button><div class="stage" data-page="'+esc(active)+'"><header class="topbar"><button type="button" class="iconbtn live-mobile" data-action="menu" aria-label="'+t('打开导航','Open navigation')+'">☰</button>'+
+    '<div class="crumb">'+(groupName(active)||t('工作台','Workbench'))+' <span aria-hidden="true">›</span> '+(project?'<a class="project-index" href="#projects">'+t(...views.projects)+'</a><span aria-hidden="true">›</span> ':'')+'<b>'+esc(label)+'</b></div><div class="topright">'+
+    '<button type="button" class="search-short" data-action="search" aria-label="'+t('搜索','Search')+'">'+pageIcon('search')+'<span>'+t('搜索','Search')+'</span><kbd>Ctrl K</kbd></button>'+
+    (desktopClient()?'<a class="update-short" href="#updates" title="'+t(...views.updates)+'" aria-label="'+t(...views.updates)+'">'+pageIcon('updates')+'</a>':'')+controls()+'</div></header><main id="main" tabindex="-1">'+content+'</main></div>';
 }
 function decorate(){
   document.querySelector('#skip-main').textContent=t('跳至主要内容','Skip to content');paint();mountArt(shell);
@@ -66,47 +71,25 @@ async function init(){
   try{acceptSession(await api('/auth/me'));await loadRoute()}
   catch(e){user=null;canSetup=false;if(e.status===401)try{canSetup=(await api('/setup')).available===true}catch{}login(e.status===401?'':e.message,e.status!==401)}
 }
-async function dashboard(c){
-  const list=c.projects.filter(p=>p.owner===c.user.id);let recentId='';try{recentId=sessionStorage.getItem('labcompute.last-project.'+user.id)??''}catch{}
-  const first=list.find(p=>p.id===recentId)??list[0];
-  let recent='';
-  if(first){
-    recent='<section class="feature photo-feature">'+cover(first,true)+'<div class="feature-text"><span class="feature-label">'+(first.id===recentId?t('继续工作','Resume work'):t('打开项目','Open project'))+'</span><h2>'+esc(first.name)+'</h2><p>'+esc(kindName(first.kind))+' · '+esc(first.owner)+'</p>'+
-      link(hashLink('project',{id:first.id}),t('进入项目','Open project'))+'</div></section>';
-  }
-  const activity=recentVisits().filter(item=>list.some(p=>p.id===item.id)).slice(0,5);
-  const stat=(name,value,view,attr='')=>'<a href="'+hashLink(view)+'"><span>'+name+'</span><strong '+attr+'>'+value+'</strong></a>';
-  const tools=canManageLab(c.user)?['workspace','storage','accounts','audit']:['sessions','resources','packages','downloads'];
-  const quick='<nav class="desk-tools" aria-label="'+t('常用入口','Quick links')+'"><strong>'+t(...(canManageLab(c.user)?['管理快捷入口','Manage']:['快捷入口','Quick links']))+'</strong>'+
-    tools.map(k=>'<a href="'+hashLink(k)+'">'+pageIcon(k)+esc(t(...views[k]))+'</a>').join('')+'</nav>';
-  return title(t('仪表盘','Dashboard'),'',btn('project-new',t('创建项目','Create project'),'',true))+
-    '<div class="dash-stats">'+stat(t('我的项目','My projects'),list.length,'projects')+stat(t('活动训练任务','Active jobs'),'—','sessions','data-my-jobs')+stat(t('Jupyter 会话','Jupyter sessions'),'—','sessions','data-my-sessions')+'</div>'+
-    '<div class="overview live-overview">'+(first?recent:'<section class="live-welcome"><div class="welcome-art">'+cover({kind:'turbine'},true)+'</div><div><h2>'+t('创建你的第一个项目','Create your first project')+'</h2><p>'+t('代码、数据、软件环境和任务都归属于项目。','Keep your files, environment and workloads together in a project.')+'</p>'+btn('project-new',t('创建项目','Create project'),'',true)+'</div></section>')+'<section class="gpu-panel" id="workspace-devices"><div class="panel-heading"><h2>'+t('计算节点','Compute node')+'</h2></div><p class="live-loading">'+t('正在读取资源…','Loading resources…')+'</p></section></div>'+
-    quick+
-    (list.length?'<div class="sectionhead"><h2>'+t('我的项目','My projects')+' <span class="count">'+list.length+'</span></h2>'+link(hashLink('projects'),t('查看全部','View all'))+'</div>'+projectCards(list.slice(0,3)):'')+
-    '<section class="live-card recent-history"><div class="sectionhead"><h2>'+t('最近访问','Recently opened')+'</h2></div>'+(activity.length?activity.map(item=>'<a class="setting-row" href="'+esc(hashLink('project',{id:item.id}))+'"><strong>'+esc(list.find(p=>p.id===item.id).name)+'</strong><time>'+esc(new Date(item.time).toLocaleString(prefs.lang==='zh'?'zh-CN':'en'))+'</time></a>').join(''):empty(t('打开项目后，会在这里记录访问时间。','Open a project to see it here.')))+'</section>';
-}
+
 function recentVisits(){
   try{const rows=JSON.parse(sessionStorage.getItem('labcompute.visits.'+user.id)||'[]');return Array.isArray(rows)?rows:[]}catch{return []}
 }
-const tabs=()=>[['files',t('文件','Files')],['env',t('环境与软件包','Environment & packages')],['jobs',t('训练与日志','Jobs & logs')],['terminal',t('项目终端','Terminal')],['jupyter','JupyterLab'],['resources',t('资源占用','Resource usage')]];
 async function projectView(c){
   const p=c.project,tab=c.route.p.get('tab')??'files',dir=c.route.p.get('dir')??'';
   if(p.deleting)return '<a class="backlink" href="#projects">← '+t('我的项目','My projects')+'</a>'+title(p.name,t('项目清理尚未完成，可以再次提交删除。','Project cleanup is pending. Retry deletion to finish.'),btn('project-delete',t('重试删除','Retry deletion')));
   const renderTab=()=>tab==='env'?packageView(c,p):tab==='jobs'?jobsView(p,c.signal):tab==='terminal'?jupyterView(p,c.signal,true):tab==='jupyter'?jupyterView(p,c.signal):tab==='resources'?resourceView(c):filesView(p,dir,c.signal);
   let panel;
   try{panel=await renderTab()}catch(e){c.signal.throwIfAborted();panel=errorBox(e.message)+btn('refresh',t('重试','Retry'))}
-  return '<a class="backlink" href="#projects">← '+t('我的项目','My projects')+'</a>'+title(p.name,p.display_path??p.path??'',btn('project-settings',t('项目设置','Project settings'))+btn('project-cover',t('更换封面','Change cover')))+
-    '<div class="detail-info"><span>'+esc(kindName(p.kind))+'</span><span>'+esc(preferenceLabel(p))+'</span><span>'+esc(p.owner)+'</span></div>'+
-    '<nav class="tabs" aria-label="'+t('项目导航','Project navigation')+'">'+tabs().map(([id,label])=>'<a href="'+esc(hashLink('project',{id:p.id,tab:id}))+'" class="'+(tab===id?'current':'')+'" '+(tab===id?'aria-current="page"':'')+'>'+esc(label)+'</a>').join('')+'</nav><section class="surface">'+panel+'</section>';
+  return projectFrame(p,tab,panel);
 }
-function isResourcePage(c){return c?.route.view==='resources'||c?.route.view==='project'&&c.route.p.get('tab')==='resources'}
+function isResourcePage(c){return c?.route.view==='sessions'||c?.route.view==='resources'||c?.route.view==='project'&&c.route.p.get('tab')==='resources'}
 function planPoll(c){
   clearTimeout(poll);
   const home=c.route.view==='home';
   const network=isOps(c.route.view)&&Boolean(shell.querySelector('[data-action="ops-network-refresh"]'));
   const performance=isOps(c.route.view)&&Boolean(shell.querySelector('[data-performance]'));
-  const watch=performance||network||home||c.route.view==='resources'||c.route.view==='project'&&['jobs','jupyter','resources'].includes(c.route.p.get('tab'));
+  const watch=performance||network||home||isResourcePage(c)||c.route.view==='project'&&['jobs','jupyter','terminal'].includes(c.route.p.get('tab'));
   if(!watch)return;
   poll=setTimeout(async ()=>{
     if(ctx!==c)return;
@@ -163,18 +146,18 @@ async function loadRoute(quiet=false){
     if(run!==serial)return;
     if(route.view==='editor'){
       await openEditor(c.project,route,signal);if(run!==serial)return;
-      ctx=c;renderLiveEditor(shell,true,runOnOpen);if(runOnOpen)await runActiveFile();return;
+      ctx=c;rememberEditor(c);renderLiveEditor(shell,true,runOnOpen);if(runOnOpen)await runActiveFile();return;
     }
     let content;
     switch(route.view){
       case 'explorer':content=await explorerView(c);break;
-      case 'home':content=await dashboard(c);break;
+      case 'home':content=dashboard(c,recentVisits());break;
       case 'projects':content=projectsView(c);break;
       case 'resources':content=await resourceView(c);break;
       case 'project':content=await projectView(c);break;
       case 'packages':case 'downloads':case 'runtimes':content=await packageView(c,null);break;
       case 'sessions':content=await sessionDirectory(c);break;
-      case 'profile':case 'settings':case 'personalai':case 'appearance':content=settingsView(route.view,user);break;
+      case 'updates':case 'profile':case 'settings':case 'personalai':case 'appearance':content=settingsView(route.view,user);break;
       case 'gallery':content=await galleryView(c);break;
       case 'accounts':content=await accountsView(c);break;
       case 'workspace':case 'host':case 'storage':case 'network':case 'power':case 'services':case 'invitation':case 'audit':case 'ops':content=await opsView(c);break;
@@ -195,9 +178,13 @@ async function loadRoute(quiet=false){
     if(restoreDetails)shell.querySelectorAll('main details').forEach((el,i)=>{if(i<restoreDetails.length)el.open=restoreDetails[i]});
     if(route.view==='project'){try{sessionStorage.setItem('labcompute.last-project.'+user.id,c.project.id);sessionStorage.setItem('labcompute.visits.'+user.id,JSON.stringify([{id:c.project.id,time:Date.now()},...recentVisits().filter(v=>v.id!==c.project.id)].slice(0,10)))}catch{}}
     if(route.view==='explorer')mountExplorer(shell,c);
+    if(route.view==='project')mountProject(shell,c);
+    if(route.view==='gallery')mountGallery(shell);
     if(route.view==='personalai')mountAiSettings(shell,signal,user.id);
+    if(route.view==='updates')mountUpdates(shell,signal,dirty);
     if(route.view==='settings')mountNetworkSettings(shell,signal);
     if(route.view==='home')void dashboardMetrics(c);
+    if(route.view==='power')mountChassis(shell,signal);
     if(isOps(route.view))void refreshPerformance(c);
     const transfers=shell.querySelector('[data-transfers]');
     if(transfers)watchTransfers(c,transfers);
@@ -255,7 +242,9 @@ function searchWorkspace(){
 async function dispatch(el){
   const k=el.dataset.action??el.dataset.act,id=el.dataset.id??'';
   if(k==='theme'||k==='language'){
-    if(k==='theme')prefs.theme=prefs.theme==='dark'?'light':'dark';else prefs.lang=prefs.lang==='zh'?'en':'zh';
+    const value=el.dataset.value;
+    if(k==='theme')prefs.theme=value??(prefs.theme==='dark'?'light':'dark');
+    else prefs.lang=value??(prefs.lang==='zh'?'en':'zh');
     applyAppearance();if(ctx?.route.view==='editor'&&editorPath()){const editor=document.querySelector('[name=editorcode]'),start=editor?.selectionStart,end=editor?.selectionEnd,top=editor?.scrollTop;
       renderLiveEditor(shell,false);const next=shell.querySelector('[name=editorcode]');if(next&&editor){next.setSelectionRange(start,end);next.scrollTop=top;next.focus({preventScroll:true})}}
     else if(user){if(k==='language')await refresh();else if(ctx?.route.view==='appearance')await refresh();else decorate()}else login();
@@ -324,6 +313,11 @@ document.addEventListener('input',e=>{
 document.addEventListener('change',e=>{
   if(e.target.matches('[data-roster]'))shell.querySelector('[data-filter="accounts"]').dispatchEvent(new Event('input',{bubbles:true}));
   const k=e.target.dataset.change;
+  if(k==='typeface'&&e.target.checked){
+    prefs.typeface=e.target.value;
+    applyAppearance();
+    return;
+  }
   if(k==='archive-version'){
     e.target.closest('article').querySelectorAll('[data-archive]').forEach(row=>row.hidden=row.dataset.archive!==e.target.value);return;
   }
@@ -356,7 +350,7 @@ document.addEventListener('submit',async e=>{
 });
 document.addEventListener('keydown',e=>{
   if(e.key==='/'&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!modalActive()&&!e.target.closest('input,textarea,select,[contenteditable]')){
-    const box=[...shell.querySelectorAll('.catalog-search input')].find(input=>input.getClientRects().length);
+    const box=[...shell.querySelectorAll('.catalog-search input,.proj-filter input,.projects-tools input[type=search]')].find(input=>input.getClientRects().length);
     if(box){e.preventDefault();box.focus();box.select();return}
   }
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'&&editorPath()){e.preventDefault();if(!modalActive())void editorAction('editorsave',navigate)}

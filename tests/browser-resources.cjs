@@ -84,6 +84,9 @@ async function exercise(browser,base) {
     await includes(software,'580.82','13.0','12.8','2.6.0+cu124');
     await includes(cpuCard,cpu.name,owner,'3.25','6 GiB');
     await includes(gpuCard,gpu.name,owner,'1.25','2 GiB');
+    assert.equal(await cpuRow.isVisible(),false,'Project allocation should start collapsed');
+    await cpuCard.locator('summary').click();
+    await cpuRow.waitFor();
     await includes(cpuRow,'仅 CPU');
     await includes(cpuRow,'平均时段','cgroup','读取于');
     assert.ok(await cpuRow.locator('time[datetime="'+new Date(sample.workloads[0].cpu_interval.start*1000).toISOString()+'"]').count());
@@ -154,10 +157,102 @@ async function exercise(browser,base) {
     await refresh.click();
     await monitor.getByText('当前没有已登记的工作负载。',{exact:true}).waitFor();
     assert.equal(await monitor.locator('[data-workload],[data-device],[data-project-usage]').count(),0);
+
+    sample=snapshot(cpu,gpu);
+    const job=sample.workloads[0],notebook=sample.workloads[1];
+    notebook.kind='jupyter';
+    sample.workloads.push({...job,owner:'someone-else',project_id:'foreign',id:'foreign-job'});
+    sample.workloads.push({...job,scheduler_id:'301',id:'queued',state:'PENDING',cpu_cores:null,memory_bytes:null});
+    await page.route(base+'/api/projects',route=>route.fulfill({json:{projects:[{...cpu,runtime_user:'test_cpu'},gpu]}}));
+    await page.route(base+'/api/projects/'+cpu.id+'/jupyter',route=>route.fulfill({json:{available:true,state:'STOPPED'}}));
+    let deleted=false;
+    await page.route(base+'/api/projects/'+gpu.id+'/jupyter',route=>{
+      if(route.request().method()==='DELETE')deleted=true;
+      return route.fulfill({json:{available:true,state:'RUNNING',id:'replaced-session'}});
+    });
+    await page.route(base+'/api/projects/'+cpu.id+'/jobs/'+job.id+'/logs',route=>route.fulfill({json:{text:'mock training log'}}));
+    await page.route(base+'/api/projects/'+gpu.id+'/jupyter/ide',route=>route.fulfill({json:{url:'https://example.invalid/mock-notebook'}}));
+    await page.locator('.navlink[href="#sessions"]').click();
+    const queue=page.locator('[data-schedule]'),rows=queue.locator('[data-workload]:visible');
+    const query=queue.locator('[name=run-search]'),status=queue.locator('[name=run-state]');
+    await query.waitFor();
+    const dialog=page.locator('dialog');
+    for(const [action,field] of [['new','script'],['start','memory_mode']]){
+      await queue.locator('[data-action=job-board-'+action+']').click();
+      await dialog.locator('[name=target]').selectOption(cpu.id);
+      await dialog.locator('button[type=submit]').click();
+      await dialog.locator('[name='+field+']').waitFor();
+      await page.keyboard.press('Escape');
+    }
+    assert.equal(await rows.count(),3);
+    assert.equal(await queue.locator('[data-workload="foreign-job"]').count(),0);
+    await status.selectOption('queued');
+    assert.equal(await rows.count(),1);
+    assert.equal(await rows.getAttribute('data-workload'),'queued');
+    assert.equal(await rows.locator('.run-meter').count(),0);
+    await status.selectOption('running');
+    await queue.locator('.run-tabs [data-id="jupyter"]').click();
+    assert.equal(await rows.count(),1);
+    await rows.locator('[data-action="job-board-connect"]').click();
+    await page.locator('dialog input[type=password]').waitFor();
+    await page.keyboard.press('Escape');
+    await rows.locator('[data-action="job-board-stop"]').click();
+    await dialog.locator('button[type=submit]').click();
+    await dialog.getByText(/会话已变化/).waitFor();
+    assert.equal(deleted,false);
+    await page.keyboard.press('Escape');
+    await queue.locator('.run-tabs [data-id="jobs"]').click();
+    await rows.locator('[data-action="job-board-log"]').click();
+    await page.locator('dialog').getByText('mock training log').waitFor();
+    await page.keyboard.press('Escape');
+    await rows.locator('summary').click();
+    await query.fill('101');
+    await query.evaluate(el=>el.setSelectionRange(1,2));
+    sample.workloads[0].cpu_cores=3.61;
+    // Dispatch without moving focus, as in the timer-driven refresh.
+    await queue.locator('[data-action="refresh"]').evaluate(el=>el.click());
+    await rows.getByText(/3\.61/).first().waitFor();
+    assert.deepEqual(await query.evaluate(el=>[el===document.activeElement,el.value,el.selectionStart,el.selectionEnd]),[true,'101',1,2]);
+    assert.equal(await status.inputValue(),'running');
+    assert.equal(await rows.locator('details').evaluate(el=>el.open),true);
+    assert.equal(await rows.count(),1);
+    await query.fill('102');
+    assert.equal(await rows.count(),0);
+    await queue.locator('.run-no-results').waitFor();
+
+    // Project tabs must keep server-side ownership boundaries and their selected filter.
+    const projectUrl=base+'/api/projects/'+cpu.id;
+    await page.route(projectUrl,route=>route.fulfill({json:{...cpu,runtime_user:'test_cpu'}}));
+    await page.route(projectUrl+'/jobs',route=>route.fulfill({json:{jobs:[
+      {...job,script:'train.py',time_minutes:60},
+      {...job,id:'done',script:'prepare.py',state:'COMPLETED',scheduler_id:'100'}
+    ]}}));
+    await page.goto(base+'/#project?id='+cpu.id+'&tab=jobs');
+    const projectMonitor=page.locator('.project-compute');
+    await projectMonitor.locator('.job-scopes a[href*="state=finished"]').click();
+    await projectMonitor.locator('.project-job[data-job="done"]:only-of-type').waitFor();
+    assert.equal(await projectMonitor.locator('[data-action=job-cancel]').count(),0);
+    await projectMonitor.locator('.job-scopes a[href*="state=active"]').click();
+    await projectMonitor.locator('[data-action=job-logs]').click();
+    await dialog.getByText('mock training log').waitFor();
+    await page.route(projectUrl+'/jobs/'+job.id+'/logs',route=>route.fulfill({json:{text:'updated <i>job</i> log'}}));
+    await dialog.locator('[data-log-refresh]').click();
+    await dialog.getByText('updated <i>job</i> log').waitFor();
+    await page.keyboard.press('Escape');
+    await page.reload();
+    await projectMonitor.locator('.project-job[data-job="fixture-cpu"]:only-of-type').waitFor();
+    await page.goto(base+'/#project?id='+cpu.id+'&tab=resources');
+    await projectMonitor.locator('[data-workload="fixture-cpu"]').waitFor();
+    assert.equal(await projectMonitor.locator('[data-workload]').count(),2);
+    assert.equal(await projectMonitor.locator('[data-workload="fixture-gpu"],[data-workload="foreign-job"]').count(),0);
+    await page.route(projectUrl+'/jupyter',route=>route.fulfill({json:{available:true,state:'UNKNOWN',transport:'ssh'}}));
+    await page.goto(base+'/#project?id='+cpu.id+'&tab=terminal');
+    await projectMonitor.getByText(/请先刷新/).waitFor();
+    assert.equal(await projectMonitor.locator('[data-action=jupyter-terminal]').count(),0);
     assert.deepEqual(errors,[]);
   } finally {await context.close()}
 }
 
 withPortalBrowser(exercise)
-  .then(()=>console.log('PASS authenticated resource dashboard: CPU-only, GPU assignment and processes, unknown/empty samples, languages, refresh and focus.'))
+  .then(()=>console.log('PASS resource monitoring, scheduling, launch dialogs, private logs, stale sessions, filtering, refresh and focus.'))
   .catch(e=>{console.error(e.stack);process.exitCode=1});

@@ -45,9 +45,14 @@ namespace LabCompute.Desktop {
                 string payload=e.WebMessageAsJson;if(payload.Length>32000)return;
                 var msg=codec.DeserializeObject(payload);
                 type=Completion.Field(msg,"type") as string;id=Completion.Field(msg,"id") as string;
-                if(type=="power-setup"){await ConfigureChassis(origin);return;}
+                if(type=="update-read" || type=="update-check" || type=="update-install"){
+                    await UpdateMessage(sender,origin,type,msg,reply);return;
+                }
+                if(type=="power-read" || type=="power-open" || type=="power-setup"){
+                    await ChassisMessage(origin,type,id,reply);return;
+                }
                 if(type=="power-session"){await SyncPowerAccess(origin);return;}
-                if(type=="power-signout"){powerEpoch++;SetPowerAccess(PowerPath(origin),null);return;}
+                if(type=="power-signout"){CancelAi();powerEpoch++;SetPowerAccess(PowerPath(origin),null);return;}
                 if(type=="project-link-close"){
                     ReleaseLink();if(ssh!=null)ssh.CloseNotebooks();
                     foreach(Form tool in OwnedForms)tool.Close();return;
@@ -99,34 +104,50 @@ namespace LabCompute.Desktop {
                 }
                 if(type=="ai-cancel"){if(id==pendingId)CancelAi();return;}
                 if(type!="ai-complete" && type!="ai-status")return;
+                if(frontend==null || closing || sender!=view.CoreWebView2)return;
                 if(type=="ai-complete"){
                     CancelAi();job=new CancellationTokenSource(TimeSpan.FromSeconds(22));pendingAi=job;pendingId=id;
                 }
                 string member=await Account(origin);
+                if(closing || server!=origin || sender!=view.CoreWebView2 || !view.Visible)return;
                 PersonalAi config=member==null?null:new PersonalAi(storage,origin,member);
                 var settings=config==null?new AiPreferences():config.Read();
                 if(type=="ai-status"){reply(new{type="ai-status",id=id,enabled=settings.Enabled,account=member});return;}
                 job.Token.ThrowIfCancellationRequested();
                 string memberClaim=Completion.Field(msg,"account") as string;
-                if(!settings.Enabled || member==null || memberClaim!=member){reply(new{type="ai-result",id=id,text=""});return;}
+                if(member==null || memberClaim!=member){reply(new{type="ai-result",id=id,text="",error="session"});return;}
+                if(!settings.Enabled){reply(new{type="ai-result",id=id,text="",error="config"});return;}
                 string prefix=Completion.Field(msg,"prefix") as string,suffix=Completion.Field(msg,"suffix") as string,lang=Completion.Field(msg,"language") as string;
-                if(prefix==null || suffix==null || prefix.Length>3000 || suffix.Length>1000 || lang==null || lang.Length>60)return;
+                if(String.IsNullOrWhiteSpace(prefix)||suffix==null || prefix.Length>3000 || suffix.Length>1000 || lang==null || lang.Length>60){
+                    reply(new{type="ai-result",id=id,text="",error="invalid"});return;
+                }
                 int delay=(int)(550-(DateTime.UtcNow-lastCompletion).TotalMilliseconds);
                 if(delay>0&&delay<=550)await System.Threading.Tasks.Task.Delay(delay,job.Token);
                 var vendor=settings.Target(Vendor.Find(settings.Provider));var key=config.Key(vendor);string model;
-                if(String.IsNullOrEmpty(key)||!settings.Models.TryGetValue(vendor.Id,out model)){reply(new{type="ai-result",id=id,text="",error="请先设置个人 API Key 和模型。"});return;}
+                if(String.IsNullOrEmpty(key)||!settings.Models.TryGetValue(vendor.Id,out model)||String.IsNullOrWhiteSpace(model)){
+                    reply(new{type="ai-result",id=id,text="",error="config"});return;
+                }
                 lastCompletion=DateTime.UtcNow;
                 string text=await Completion.Get(vendor,model,key,lang,prefix,suffix,job.Token);
                 job.Token.ThrowIfCancellationRequested();
-                if(member==await Account(origin))reply(new{type="ai-result",id=id,text=text});
-            }catch(OperationCanceledException){if(type=="ai-complete")reply(new{type="ai-result",id=id,text=""});}
+                bool sameAccount=member==await Account(origin);
+                job.Token.ThrowIfCancellationRequested();
+                if(sameAccount)reply(new{type="ai-result",id=id,text=text});
+                else reply(new{type="ai-result",id=id,text="",error="session"});
+            }catch(OperationCanceledException){
+                if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error="timeout"});
+                if(type=="ai-status")reply(new{type="ai-status",id=id,enabled=false,error="timeout"});
+                if(type!=null&&type.StartsWith("ai-form-",StringComparison.Ordinal))reply(new{type="ai-form-result",id=id,error="request"});
+            }
             catch(Exception ex){
                 if(type!=null&&type.StartsWith("ai-form-",StringComparison.Ordinal))reply(new{type="ai-form-result",id=id,error="local"});
                 if(type=="network-read"||type=="network-save")reply(new{type="network-result",id=id,error="io"});
                 if(type=="power-setup" && !closing)MessageBox.Show(this,"远程开机配置失败，请核对工作区连接和本机设置目录权限。","远程开机");
                 if(type=="notebook-forward")reply(new{type="notebook-port",id=id,port=0,error=ex is System.IO.IOException?ex.Message:"项目转发未建立。请检查服务器版本、项目会话和端口是否被占用。"});
-                if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=Completion.IsTlsFailure(ex)?"TLS":ex is InvalidOperationException?ex.Message:"无法连接 AI 厂商，请检查网络或个人配置。"});
-                if(type=="ai-status")reply(new{type="ai-status",id=id,enabled=false,account=(string)null});
+                // Never send exception details from JSON parsers or network libraries into the page.
+                if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=Completion.IsTlsFailure(ex)?"TLS":
+                    ex is ProviderHttpError?ex.Message:ex is System.IO.InvalidDataException?"invalid":"request"});
+                if(type=="ai-status")reply(new{type="ai-status",id=id,enabled=false,account=(string)null,error="config"});
             }finally{if(job!=null){if(job==pendingAi){pendingAi=null;pendingId=null;} job.Dispose();}}
         }
     }

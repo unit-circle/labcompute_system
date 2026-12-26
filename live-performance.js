@@ -1,4 +1,6 @@
 import {api,esc,t,humanBytes,localTime} from './live-base.js';
+import {renderMonitor} from './live-monitor.js';
+import {renderEnergy} from './live-energy.js';
 
 const names={
   cpu:['CPU','CPU'],memory:['内存','Memory'],disk:['块设备','Block device'],physical:['RAID 物理盘','RAID drive'],
@@ -38,20 +40,24 @@ export async function refreshPerformance(ctx){
   const panel=document.querySelector('[data-performance]');if(!panel||ctx.signal.aborted)return;
   let s=states.get(panel);
   if(!s){s={history:new Map(),selected:null,metric:"utilization"};states.set(panel,s);
-    panel.onpointermove=e=>{
-      const grid=e.target.closest('[data-history-id]');
-      if(!grid||!s.data)return;
-      const bounds=grid.getBoundingClientRect(),at=s.data.sampled_at-60+60*(e.clientX-bounds.left)/bounds.width;
-      const rows=s.history.get(grid.dataset.historyId)||[];
-      const point=rows.reduce((best,row)=>!best||Math.abs(row.time-at)<Math.abs(best.time-at)?row:best,null);
-      if(!point)return;
-      grid.title=localTime(point.time)+' · '+grid.dataset.keys.split(',').map(k=>label(k)+' '+format(k,grid.dataset.core?point.cores?.[grid.dataset.core]:point.metrics[k])).join(' / ');
+    const move=e=>{
+      const grid=e.target.closest('[data-history-id][data-keys]');
+      if(!grid||!s.data){clearCursor(s);return}
+      s.pointer={x:e.clientX,y:e.clientY};
+      inspect(panel,s,grid);
     };
+    panel.onpointermove=move;
+    panel.onpointerdown=move;
+    panel.onpointerleave=()=>clearCursor(s);
+    window.addEventListener('keydown',e=>{if(e.key==='Escape')clearCursor(s)},{signal:ctx.signal});
+    window.addEventListener('scroll',()=>clearCursor(s),{capture:true,passive:true,signal:ctx.signal});
     panel.onclick=e=>{
-      const button=e.target.closest('[data-device-key],[data-metric]');
+      const button=e.target.closest('[data-device-key],[data-metric],[data-span]');
       if(!button||!s.data)return;
+      clearCursor(s);
       if(button.dataset.deviceKey)s.selected=button.dataset.deviceKey;
       if(button.dataset.metric)s.metric=button.dataset.metric;
+      if([60,300,900].includes(+button.dataset.span))s.span=+button.dataset.span;
       render(panel,s);
     };
   }
@@ -59,12 +65,17 @@ export async function refreshPerformance(ctx){
   try{
     const data=await api('/ops/performance',{signal:ctx.signal});if(!panel.isConnected||ctx.signal.aborted)return;
     for(const d of data.devices){
-      const rows=(s.history.get(d.id)||[]).filter(r=>r.time>=data.sampled_at-60);
+      const windowSec=d.kind==='power'?900:60;
+      const rows=(s.history.get(d.id)||[]).filter(r=>r.time>=data.sampled_at-windowSec&&r.time<=data.sampled_at);
       const time=Object.hasOwn(d,'sampled_at')?d.sampled_at:data.sampled_at;
-      if(time>=data.sampled_at-60&&(!rows.length||time>rows.at(-1).time))rows.push({time,metrics:d.metrics,cores:d.cores,state:d.specs.state,reading:d.specs.reading});
+      if(Number.isFinite(time)&&time>=data.sampled_at-windowSec&&time<=data.sampled_at&&(!rows.length||time>rows.at(-1).time))rows.push({time,metrics:d.metrics,cores:d.cores,state:d.specs.state,reading:d.specs.reading});
       s.history.set(d.id,rows);
     }
     s.data=data;render(panel,s);
+    if(s.pointer){
+      const target=document.elementFromPoint(s.pointer.x,s.pointer.y)?.closest('[data-history-id][data-keys]');
+      if(target&&panel.contains(target))inspect(panel,s,target);else clearCursor(s);
+    }
   }catch(e){if(!ctx.signal.aborted)panel.textContent=t('性能采集失败','Performance sampling failed')+' · '+e.message}
   finally{s.pending=false}
 }
@@ -101,65 +112,104 @@ function plot(s,d,keys,title,core){
   const colors=['var(--plot)','var(--trace-alt)'];
   const latest=keys.map((k,i)=>'<span style="color:'+colors[i]+'">'+(keys.length>1?esc(label(k))+' ':'')+esc(format(k,core?d.cores[core]:d.metrics[k]))+'</span>').join(' · ');
   const chart=numbers.length?'<svg viewBox="0 0 600 100" preserveAspectRatio="none" aria-hidden="true">'+getters.map((get,i)=>trace(rows,end,get,max,colors[i],d.kind==='power'?90:6)).join('')+'</svg>':'<span>'+t('等待读数','Awaiting sample')+'</span>';
-  return '<figure class="hardware-meter '+(core?'core-meter':'')+'" title="'+esc(title+' · '+format(keys[0],core?d.cores[core]:d.metrics[keys[0]]))+'"><figcaption><strong>'+esc(title)+'</strong><b>'+latest+'</b></figcaption><div class="meter-grid" data-history-id="'+esc(d.id)+'" data-keys="'+esc(keys.join(','))+'" data-core="'+esc(core||'')+'">'+chart+'</div>'+(core?'':'<footer><span>−60 s</span><span>'+esc(format(keys[0],max))+' max</span></footer>')+'</figure>';
+  return '<figure class="hardware-meter '+(core?'core-meter':'')+'"><figcaption><strong>'+esc(title)+'</strong><b>'+latest+'</b></figcaption><div class="meter-grid" data-history-id="'+esc(d.id)+'" data-keys="'+esc(keys.join(','))+'" data-core="'+esc(core||'')+'">'+chart+'</div>'+(core?'':'<footer><span>−60 s</span><span>'+t('量程 ','Scale ')+esc(format(keys[0],max))+'</span></footer>')+'</figure>';
 }
-function deviceCard(s,d){
-  const specs=deviceFacts(d.specs),metrics=deviceFacts(d.metrics);
-  if(d.kind==='psu'){
-    const rows=(s.history.get(d.id)||[]).filter(r=>r.state||r.reading);
-    const dots=rows.map(r=>{
-      const x=2+96*Math.max(0,Math.min(1,1-(s.data.sampled_at-r.time)/60));
-      return '<i style="left:'+x.toFixed(1)+'%" title="'+esc(localTime(r.time)+' · '+(r.reading||r.state))+'"></i>';
-    }).join('');
-    return '<section class="device-tile"><h4>'+esc(d.name)+'</h4><div class="sensor-strip">'+(dots||t('等待模块状态','Awaiting module status'))+'</div><small>'+t('最近 60 秒 · 模块状态采样','Last 60 s · module status samples')+'</small>'+specs+'</section>';
+function renderDiskIO(panel,s){
+  const disks=s.data.devices.filter(d=>d.kind==='disk');
+  const selected=disks.find(d=>d.id===s.selected)??disks[0];
+  const oldNav=panel.querySelector('nav'),scroll=oldNav?.scrollLeft||0;
+  const focus=panel.contains(document.activeElement)?document.activeElement.dataset.deviceKey:null;
+  const heading='<header class="storage-head"><h2>'+t('逻辑盘 I/O','Logical disk I/O')+'</h2><time>'+
+    t('最近 60 秒','Last 60 s')+' · '+esc(localTime(s.data.sampled_at))+'</time></header>';
+  if(!selected){
+    panel.innerHTML=heading+'<p class="live-empty">'+t('当前没有块设备的 I/O 采样。','No block device I/O samples available.')+'</p>';
+    return;
   }
-  const sets={cpu:[['utilization']],memory:[['used'],['available'],['cached'],['swap']],disk:[['read','write'],['read_iops','write_iops']],network:[['rx','tx']],gpu:[[s.metric]],power:[['watts']]};
-  const heading=d.kind==='gpu'?'GPU '+d.name:d.name||label(d.kind);
-  const plots=sets[d.kind].map(keys=>plot(s,d,keys,keys.map(label).join(' / '))).join('');
-  const cores=Object.keys(d.cores||{});
-  const sockets=new Map();
-  if(s.showCores)for(const core of cores){
-    const socket=d.sockets?.[core]??'';
-    if(!sockets.has(socket))sockets.set(socket,[]);
-    sockets.get(socket).push(core);
-  }
-  const matrices=Array.from(sockets,([socket,ids])=>(socket!==''?'<h4>'+t('处理器插槽','Socket')+' '+esc(socket)+'</h4>':'')+'<div class="core-grid">'+ids.map(core=>plot(s,d,['utilization'],core.toUpperCase(),core)).join('')+'</div>').join('');
-  const threads=cores.length?'<details data-core-grid '+(s.showCores?'open':'')+'><summary>'+t('逻辑处理器','Logical processors')+' · '+cores.length+'</summary>'+matrices+'</details>':'';
-  const modules=d.modules?.length?'<details data-slots '+(s.showSlots?'open':'')+'><summary>'+t('内存插槽','Memory slots')+' · '+d.modules.length+'</summary><div class="dimm-grid">'+d.modules.map(row=>deviceFacts(row)).join('')+'</div></details>':'';
-  return '<section class="device-tile"><h4>'+esc(heading)+'</h4><div class="meter-pair">'+plots+'</div>'+metrics+specs+threads+modules+'</section>';
+  s.selected=selected.id;
+  const nav='<nav aria-label="'+t('切换逻辑盘','Choose logical disk')+'">'+disks.map(d=>
+    '<button type="button" data-device-key="'+esc(d.id)+'" aria-pressed="'+(d===selected)+'">'+esc(d.name)+'</button>').join('')+'</nav>';
+  const {specs,metrics}=selected;
+  const summary=[specs.model,specs.interface,specs.type?label(specs.type):null,specs.capacity!=null?format('capacity',specs.capacity):null]
+    .filter(Boolean).map(esc).join(' · ');
+  panel.innerHTML=heading+'<div class="storage-io-tools">'+nav+'<span>'+summary+'</span><span class="storage-busy">'+
+    t('繁忙度','Active time')+' <b>'+esc(format('busy',metrics.busy))+'</b></span></div>'+
+    '<div class="storage-charts">'+plot(s,selected,['read','write'],t('吞吐量','Throughput'))+
+    plot(s,selected,['read_iops','write_iops'],'IOPS')+'</div>';
+  panel.querySelector('nav').scrollLeft=scroll;
+  if(focus)panel.querySelector('[data-device-key="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true});
 }
 function render(panel,s){
-  const allowed=panel.dataset.performance.split(' ');
-  const types=Object.fromEntries(allowed.flatMap(id=>groups[id].kinds.map(kind=>[kind,id])));
-  const devices=s.data.devices.filter(d=>types[d.kind]);
-  const networkRank=d=>d.specs.interface==='loopback'||d.name==='lo'?4:
-    d.specs.interface==='virtual_nic'?2:d.specs.state==='up'?0:3;
-  if(allowed[0]==='network')devices.sort((a,b)=>networkRank(a)-networkRank(b)||a.name.localeCompare(b.name,undefined,{numeric:true}));
-  const selected=devices.find(d=>d.id===s.selected)||devices[0];
-  s.selected=selected?.id;
-  const group=groups[types[selected?.kind]||allowed[0]];
-  const focus=panel.contains(document.activeElement)?document.activeElement:null;
-  const focusKey=focus?.dataset.deviceKey||focus?.dataset.metric;
-  const focusedSummary=focus?.matches('summary')?(focus.parentElement.hasAttribute('data-core-grid')?'[data-core-grid]':'[data-slots]'):null;
-  const oldNav=panel.querySelector('nav'),scrollTop=oldNav?.scrollTop||0,scrollLeft=oldNav?.scrollLeft||0;
-  const nav=devices.map(d=>{
-    const g=groups[types[d.kind]],key={cpu:'utilization',memory:'used',gpu:'utilization',disk:'busy',network:'rx',power:'watts'}[d.kind];
-    const rows=s.history.get(d.id)||[],max=['busy','utilization'].includes(key)?100:Math.max(1,...rows.map(r=>r.metrics[key]||0));
-    const mini=key?'<i aria-hidden="true"><svg viewBox="0 0 600 100" preserveAspectRatio="none">'+trace(rows,s.data.sampled_at,r=>r.metrics[key],max,g.color,d.kind==='power'?90:6)+'</svg></i>':'';
-    const name=d.kind==='gpu'?'GPU '+d.name.split(' · ')[0]:['cpu','memory','power'].includes(d.kind)?t(...g.title):d.name;
-    const secondary=d.kind==='network'?[label(d.specs.interface||d.specs.state),format(key,d.metrics[key])].join(' · '):key?format(key,d.metrics[key]):format('state',d.specs.state);
-    return '<button type="button" data-device-key="'+esc(d.id)+'" aria-pressed="'+(d===selected)+'" style="--plot:'+g.color+'">'+mini+'<span><strong>'+esc(name)+'</strong><small>'+esc(secondary)+'</small></span></button>';
-  }).join('');
-  const gpu=selected?.kind==='gpu'?'<div class="metric-switch">'+['utilization','used','temp','watts'].map(k=>'<button data-metric="'+k+'" aria-pressed="'+(k===s.metric)+'">'+esc(label(k))+'</button>').join('')+'</div>':'';
-  const heading=allowed.length>1?t('设备性能','Device performance'):allowed[0]==='disk'?t('块设备 I/O','Block device I/O'):allowed[0]==='network'?t('接口流量','Interface traffic'):t('电源读数','Power readings');
-  panel.innerHTML='<header class="sectionhead"><h2>'+heading+'</h2><time>'+esc(localTime(s.data.sampled_at))+'</time></header><div class="perf-layout grouped monitor-layout">'+
-    '<nav aria-label="'+t('选择设备','Select a device')+'">'+nav+'</nav><article style="--plot:'+group.color+'">'+gpu+
-    (selected?deviceCard(s,selected):'<p>'+t('节点未报告此类硬件。','No hardware reported in this group.')+'</p>')+'</article></div>';
-  panel.querySelector('nav').scrollTo(scrollLeft,scrollTop);
-  for(const [selector,key] of [['[data-core-grid]','showCores'],['[data-slots]','showSlots']]){
-    const el=panel.querySelector(selector);
-    if(el)el.ontoggle=()=>{if(el.isConnected&&Boolean(s[key])!==el.open){s[key]=el.open;render(panel,s);panel.querySelector(selector+' summary')?.focus({preventScroll:true})}};
+  if(panel.dataset.performance==='disk')return renderDiskIO(panel,s);
+  if(panel.dataset.performance==='power')return renderEnergy(panel,s);
+  if(panel.dataset.performance==='network')return renderNetwork(panel,s);
+  return renderMonitor(panel,s,{plot,trace,format,label,groups,deviceFacts});
+}
+
+function clearCursor(s){
+  s.pointer=null;
+  s.guide?.remove();s.tip?.remove();
+}
+
+// Read only actual sample times. Leave long gaps empty instead of interpolating.
+function inspect(panel,s,grid){
+  const box=grid.getBoundingClientRect(),span=+grid.dataset.seconds||60;
+  const end=s.data.sampled_at,at=end-span+span*(s.pointer.x-box.left)/box.width;
+  const rows=s.history.get(grid.dataset.historyId)??[];
+  const point=rows.reduce((best,r)=>r.time>=end-span&&(!best||Math.abs(r.time-at)<Math.abs(best.time-at))?r:best,null);
+  if(!point||Math.abs(point.time-at)>(panel.dataset.performance==='power'?45:4)){
+    s.guide?.remove();s.tip?.remove();return;
   }
-  if(focusedSummary)panel.querySelector(focusedSummary+' summary')?.focus({preventScroll:true});
-  if(focusKey)panel.querySelector('[data-device-key="'+CSS.escape(focusKey)+'"],[data-metric="'+CSS.escape(focusKey)+'"]')?.focus({preventScroll:true});
+  const guide=s.guide??=document.createElement('span'),tip=s.tip??=document.createElement('div');
+  guide.className='reading-guide';tip.className='reading-tip';
+  guide.setAttribute('aria-hidden','true');
+  guide.style.left=(100*(1-(end-point.time)/span))+'%';
+  if(guide.parentNode!==grid)grid.append(guide);
+  const core=grid.dataset.core;
+  const stamp=new Date(point.time*1000).toLocaleTimeString([], {hour12:false});
+  tip.innerHTML='<b>'+esc((core?core.toUpperCase()+' · ':'')+stamp)+'</b>'+grid.dataset.keys.split(',').map(k=>
+    '<span>'+esc(label(k))+' <strong>'+esc(format(k,core?point.cores?.[core]:point.metrics[k]))+'</strong></span>').join('');
+  if(tip.parentNode!==panel)panel.append(tip);
+  const {x,y}=s.pointer,w=tip.offsetWidth,h=tip.offsetHeight;
+  tip.style.left=Math.max(6,Math.min(x+w+22<innerWidth?x+16:x-w-16,innerWidth-w-6))+'px';
+  tip.style.top=Math.max(6,Math.min(y-h-14>0?y-h-14:y+12,innerHeight-h-6))+'px';
+}
+
+export function chooseInterface(root,name){
+  const panel=root.querySelector('[data-performance="network"]'),s=states.get(panel);
+  root.dataset.activeNic=name;
+  for(const card of root.querySelectorAll('[data-action="ops-interface"]')){
+    card.setAttribute('aria-pressed',String(card.dataset.id===name));
+  }
+  if(s?.data){clearCursor(s);renderNetwork(panel,s)}
+}
+
+function renderNetwork(panel,s){
+  const rank=d=>d.specs.interface==='loopback'||d.name==='lo'?4:d.specs.interface==='virtual_nic'?2:d.specs.state==='up'?0:3;
+  const devices=s.data.devices.filter(d=>d.kind==='network')
+    .sort((a,b)=>rank(a)-rank(b)||a.name.localeCompare(b.name,undefined,{numeric:true}));
+  const root=panel.closest('.hardware-network');
+  const cards=Array.from(root?.querySelectorAll('[data-action="ops-interface"]')||[]);
+  const names=new Set(cards.map(b=>b.dataset.id));
+  const requested=root?.dataset.activeNic;
+  let selected=devices.find(d=>d.name===requested);
+  if(!selected&&!names.has(requested))selected=devices.find(d=>d.id===s.selected)||devices[0];
+  const active=selected?.name||requested||cards[0]?.dataset.id;
+  if(root&&active)root.dataset.activeNic=active;
+  for(const card of cards)card.setAttribute('aria-pressed',String(card.dataset.id===active));
+  const focus=panel.contains(document.activeElement)?document.activeElement.dataset.deviceKey:null;
+  const scroll=panel.querySelector('nav')?.scrollLeft||0;
+  const head='<header class="sectionhead"><h2>'+t('接口流量','Interface traffic')+
+    (active?' <code>'+esc(active)+'</code>':'')+'</h2><time>'+esc(localTime(s.data.sampled_at))+'</time></header>';
+  if(!selected){panel.innerHTML=head+'<p>'+t('该接口暂无流量采样。','No traffic samples for this interface.')+'</p>';return}
+  s.selected=selected.id;
+  const tabs=devices.every(d=>names.has(d.name))?'':'<nav class="nic-picker" aria-label="'+t('切换网卡','Choose interface')+'">'+
+    devices.map(d=>'<button type="button" data-device-key="'+esc(d.id)+'" aria-pressed="'+(d===selected)+'">'+
+      '<i class="'+(d.specs.state==='up'?'link-active':'')+'"></i>'+esc(d.name)+'</button>').join('')+'</nav>';
+  const card=(key,name)=>'<div class="link-rate '+key+'"><span>'+name+'</span><strong>'+esc(format(key,selected.metrics[key]))+'</strong></div>';
+  panel.innerHTML=head+tabs+
+    '<div class="traffic-focus"><aside>'+card('rx',t('↓ 接收','↓ Receive'))+card('tx',t('↑ 发送','↑ Send'))+
+    '<small>'+esc([selected.specs.interface&&label(selected.specs.interface),label(selected.specs.state),selected.specs.speed&&format('speed',selected.specs.speed)].filter(Boolean).join(' · '))+'</small></aside>'+
+    plot(s,selected,['rx','tx'],t('最近 60 秒','Last 60 s'))+'</div>';
+  if(tabs)panel.querySelector('nav').scrollLeft=scroll;
+  if(focus)panel.querySelector('[data-device-key="'+CSS.escape(focus)+'"]')?.focus({preventScroll:true});
 }

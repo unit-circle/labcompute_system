@@ -33,7 +33,9 @@ def restore(output,cache):
                 print(path.name)
             for entry in archive.namelist():
                 if '/' not in entry and (entry.lower().startswith(('license','third-party-notices','thirdpartynotices')) or entry.lower().endswith('.nuspec')):
-                    path=output/(name+'-'+entry)
+                    # NuGet metadata already names its package. Repeating the name
+                    # can exceed the Windows path limit during side-by-side upgrades.
+                    path=output/(entry if entry.casefold()==(name+'.nuspec').casefold() else name+'-'+entry)
                     path.write_bytes(archive.read(entry))
                     print(path.name)
 

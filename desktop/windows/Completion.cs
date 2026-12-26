@@ -151,15 +151,31 @@ namespace LabCompute.Desktop {
         static IEnumerable List(object obj){return obj as object[]??new object[0];}
         internal static string Extract(Vendor v,object response){
             var text=new StringBuilder();
-            if(v.Id=="openai"&&!v.Chat){foreach(var message in List(Field(response,"output")))foreach(var item in List(Field(message,"content")))if((string)Field(item,"type")=="output_text")text.Append(Field(item,"text"));}
-            else if(v.Id=="anthropic"){foreach(var item in List(Field(response,"content")))if((string)Field(item,"type")=="text")text.Append(Field(item,"text"));}
-            else {foreach(var item in List(Field(response,"choices"))){text.Append(v.Id=="deepseek"?Field(item,"text"):Field(Field(item,"message"),"content"));break;}}
-            string suggestion=text.ToString().Replace("\r\n","\n");
-            if(suggestion.StartsWith("~~~")||suggestion.StartsWith(new string((char)96,3))){
-                int first=suggestion.IndexOf('\n');int last=suggestion.LastIndexOf('\n');
-                if(first>=0 && last>first && suggestion.Substring(last+1).Trim()==suggestion.Substring(0,3))suggestion=suggestion.Substring(first+1,last-first-1);
+            if(Field(response,"error")!=null)throw new InvalidDataException("Provider error response");
+            if(v.Id=="openai"&&!v.Chat){
+                foreach(var message in List(Field(response,"output")))
+                    foreach(var item in List(Field(message,"content")))
+                        if(Object.Equals(Field(item,"type"),"output_text"))text.Append(Field(item,"text") as string);
+                if(text.Length==0)text.Append(Field(response,"output_text") as string);
+            }else if(v.Id=="anthropic"){
+                foreach(var item in List(Field(response,"content")))
+                    if(Object.Equals(Field(item,"type"),"text"))text.Append(Field(item,"text") as string);
+            }else{
+                foreach(var item in List(Field(response,"choices"))){
+                    text.Append((v.Id=="deepseek"?Field(item,"text"):Field(Field(item,"message"),"content")) as string);
+                    break;
+                }
             }
-            return suggestion.Length<=5000?suggestion:suggestion.Substring(0,5000);
+            string suggestion=text.ToString().Replace("\r\n","\n").Replace('\r','\n');
+            string fenced=suggestion.Trim();
+            if(fenced.StartsWith("~~~")||fenced.StartsWith(new string((char)96,3))){
+                int first=fenced.IndexOf('\n'),last=fenced.LastIndexOf('\n');
+                if(first<0 || last<=first || fenced.Substring(last+1)!=fenced.Substring(0,3))
+                    throw new InvalidDataException("Incomplete code block");
+                suggestion=fenced.Substring(first+1,last-first-1);
+            }
+            if(suggestion.Length>5000 || suggestion.IndexOf('\0')>=0)throw new InvalidDataException("Invalid suggestion");
+            return suggestion;
         }
         static readonly HttpClient client=new HttpClient(new HttpClientHandler {AllowAutoRedirect=false,UseCookies=false}){Timeout=TimeSpan.FromSeconds(20)};
         public static Task<string> Get(Vendor v,string model,string key,string language,string before,string after,CancellationToken cancel) {
@@ -175,14 +191,21 @@ namespace LabCompute.Desktop {
                     if(!res.IsSuccessStatusCode){
                         throw new ProviderHttpError(v,status);
                     }
-                    using(var stream=await res.Content.ReadAsStreamAsync()){
+                    using(var stream=await res.Content.ReadAsStreamAsync())
+                    using(cancel.Register(stream.Dispose)){
                         byte[] chunk=new byte[4096];using(var mem=new MemoryStream()){
-                            int n;while((n=await stream.ReadAsync(chunk,0,chunk.Length,cancel))>0){
-                                if(mem.Length+n>512*1024)throw new InvalidDataException("AI 回复过大。");
-                                mem.Write(chunk,0,n);
+                            try{
+                                int n;while((n=await stream.ReadAsync(chunk,0,chunk.Length,cancel))>0){
+                                    if(mem.Length+n>512*1024)throw new InvalidDataException("AI 回复过大。");
+                                    mem.Write(chunk,0,n);
+                                }
+                            }finally{
+                                cancel.ThrowIfCancellationRequested();
                             }
                             string raw=Encoding.UTF8.GetString(mem.ToArray());
-                            return Extract(v,new JavaScriptSerializer().DeserializeObject(raw));
+                            try{return Extract(v,new JavaScriptSerializer().DeserializeObject(raw));}
+                            catch(ArgumentException){throw new InvalidDataException("Invalid JSON");}
+                            catch(InvalidOperationException){throw new InvalidDataException("Invalid JSON");}
                         }
                     }
                 }

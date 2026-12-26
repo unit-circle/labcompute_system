@@ -11,7 +11,9 @@ export const clearDraft=()=>{ide.closeWorkspace();draft=null};
 export function editorPath(){return draft?.url}
 function status(){
   const el=document.querySelector('[data-editor-status]');if(!el||!draft)return;
-  el.textContent=draft.busy?t('保存中…','Saving…'):!draft.path||modified(draft)?t('未保存','Unsaved'):t('已保存','Saved');
+  const state=draft.busy?'busy':draft.conflict?'conflict':!draft.path||modified(draft)?'dirty':'saved';
+  el.dataset.state=state;
+  el.textContent={busy:t('保存中…','Saving…'),conflict:t('保存冲突','Conflict'),dirty:t('未保存','Unsaved'),saved:t('已保存','Saved')}[state];
   ide.updateLabels(draft,modified);
 }
 function problem(message){const el=document.querySelector('[data-editor-error]');if(el){el.textContent=message;if(message)el.focus()}}
@@ -38,7 +40,8 @@ function textForDisk(d){
 function showConflict(d,focus=true,message){
   const warning=document.querySelector('[data-editor-error]');if(!warning)return;
   const reason=d.conflict.lang===prefs.lang?d.conflict.reason:t('文件名或版本冲突。','File name or revision conflict.');
-  warning.innerHTML=esc(message??reason)+' '+t('当前输入已保留。','Your edits are preserved.')+' '+
+  status();
+  warning.innerHTML='<span>'+esc(message??reason)+'</span> <span>'+t('当前输入已保留。','Your edits are preserved.')+'</span> '+
     btn('editor-copy',t('另存副本…','Save a copy…'))+(d.path?' '+btn('editor-reload',t('重新打开原文件…','Reload original…')):'');
   if(focus)warning.focus();
 }
@@ -131,10 +134,26 @@ export function renderLiveEditor(shell,focus=true,forceIde=false){
   }
   const code=shell.querySelector('[name=editorcode]');code.value=d.content;
   const footer=shell.querySelector('.editor-footer');
+  const position=footer.querySelector('.editor-position'),jump=document.createElement('button');
+  jump.type='button';jump.className='editor-goto';
+  jump.title=t('跳转到行','Go to line')+' · Ctrl+G';jump.setAttribute('aria-keyshortcuts','Control+G Meta+G');
+  position.replaceWith(jump);jump.append(position);
+  jump.addEventListener('click',()=>{
+    const starts=[0],text=code.value;
+    for(let i=text.indexOf('\n');i>=0;i=text.indexOf('\n',i+1))starts.push(i+1);
+    ide.chooseLine(Number(position.querySelector('[data-line]').textContent),starts.length,line=>{
+      if(!code.isConnected)return;
+      code.focus();code.setSelectionRange(starts[line-1],starts[line-1]);
+      code.scrollTop=(line-1)*parseFloat(getComputedStyle(code).lineHeight)-code.clientHeight/2;
+    });
+  });
+  code.addEventListener('keydown',e=>{
+    if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'){e.preventDefault();jump.click()}
+  });
   if(d.path){
     const a=document.createElement('a');a.className='editor-sideaction';a.textContent=t('下载','Download');a.download='';
-    a.href=endpoint(projectPath(d.project.id)+'/download',{path:d.path});footer.insertBefore(a,footer.querySelector('.editor-position'));
-    const b=document.createElement('button');b.type='button';b.className='editor-sideaction';b.dataset.action='editor-delete';b.textContent=t('删除','Delete');footer.insertBefore(b,footer.querySelector('.editor-position'));
+    a.href=endpoint(projectPath(d.project.id)+'/download',{path:d.path});footer.insertBefore(a,jump);
+    const b=document.createElement('button');b.type='button';b.className='editor-sideaction';b.dataset.action='editor-delete';b.textContent=t('删除','Delete');footer.insertBefore(b,jump);
   }
   syncEditor(shell.querySelector('.editor-page'));paint();status();
   if(d.conflict)showConflict(d,false);
@@ -179,7 +198,8 @@ export async function editorAction(k,navigate){
   }
   if(k==='editor-delete'){
     if(!d.path)return;
-    modal({name:d.project.personal?t('删除文件','Delete file'):t('删除项目文件','Delete project file'),fields:'<p>'+esc(d.path)+'</p><p>'+t('将从服务器永久删除，无法撤销。','This permanently removes the file from the server.')+'</p>',submit:t('确认删除','Delete file'),onSave:async()=>{
+    const warning=modified(d)?'<p>'+t('此文件还有未保存的修改，删除后将一并丢弃。','Unsaved changes in this file will also be lost.')+'</p>':'';
+    modal({name:d.project.personal?t('删除文件','Delete file'):t('删除项目文件','Delete project file'),fields:'<p>'+esc(d.path)+'</p>'+warning+'<p>'+t('将从服务器永久删除，无法撤销。','This permanently removes the file from the server.')+'</p>',submit:t('确认删除','Delete file'),onSave:async()=>{
       await api(projectPath(d.project.id)+'/file',{method:'DELETE',query:{path:d.path,etag:d.preview?.revision??d.etag}});
       if(draft!==d)return;
       if(ide.discardDeleted(d))return;

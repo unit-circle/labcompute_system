@@ -306,6 +306,9 @@ CREATE TABLE IF NOT EXISTS users (
  created REAL NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS one_owner ON users(role) WHERE role='owner';
+CREATE TABLE IF NOT EXISTS personal_binding (
+ slot INTEGER PRIMARY KEY CHECK(slot=1), user_id TEXT NOT NULL, created REAL NOT NULL, root TEXT
+);
 CREATE TABLE IF NOT EXISTS sessions (
  key_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires REAL NOT NULL
 );
@@ -484,10 +487,100 @@ class Core:
 
     def list_accounts(self, actor_id: str) -> list[dict]:
         with closing(self.connect()) as db:
-            if self._user(db, actor_id)["role"] not in ("owner", "admin"):
+            db.execute("BEGIN")
+            role = self._user(db, actor_id)["role"]
+            if role not in ("owner", "admin"):
                 raise CoreError(403, "Account management permission required")
-            return [dict(row) | {"enabled": bool(row["enabled"])} for row in
-                    db.execute("SELECT id,label,role,enabled,cleanup_pending,deleting FROM users ORDER BY id")]
+            accounts = []
+            for row in db.execute("SELECT id,label,role,enabled,cleanup_pending,deleting,must_change_password,created "
+                                  "FROM users ORDER BY id"):
+                item = {k: row[k] for k in ("id", "label", "role", "cleanup_pending", "deleting")}
+                item["enabled"] = bool(row["enabled"])
+                if role == "owner":
+                    item["transfer_revision"] = self._transfer_revision(row)
+                accounts.append(item)
+            return accounts
+
+    @staticmethod
+    def _transfer_revision(row):
+        # Bind confirmation to the selected account, even if a deleted username is reused.
+        if (not row or row["role"] not in ("member", "admin") or not row["enabled"]
+                or row["deleting"] or row["cleanup_pending"] or row["must_change_password"]):
+            return None
+        return _fingerprint(_utf8(_json([row["id"], row["created"], row["label"], row["role"]])))
+
+    @_account_operation
+    def transfer_ownership(self, token, target, revision, confirm, current_password):
+        # Keep session, password and recipient checks inside the same write transaction
+        # as both role changes. No other connection can observe an ownerless workspace.
+        with self.transaction() as db:
+            owner = self._session(db, token)
+            if owner["role"] != "owner" or owner["must_change_password"]:
+                raise CoreError(403, "Only the workspace owner can transfer ownership")
+            if target != confirm:
+                raise CoreError(422, "Confirm the new owner's username")
+            recipient = db.execute("SELECT id,label,role,enabled,cleanup_pending,deleting,must_change_password,created "
+                                   "FROM users WHERE id=?", (target,)).fetchone()
+            if not revision or self._transfer_revision(recipient) != revision:
+                raise CoreError(409, "Recipient unavailable or changed. Refresh accounts and try again.")
+            actor_id = owner["id"]
+            bucket = _fingerprint(_utf8("ownership/" + actor_id))
+            now = time.time()
+            db.execute("DELETE FROM attempts WHERE bucket=? AND since<=?", (bucket, now - 300))
+            attempt = db.execute("SELECT failures FROM attempts WHERE bucket=?", (bucket,)).fetchone()
+            if attempt and attempt[0] >= 5:
+                raise CoreError(429, "Too many transfer attempts. Wait five minutes.")
+            salt, verifier = db.execute("SELECT salt,verifier FROM users WHERE id=?", (actor_id,)).fetchone()
+            if hmac.compare_digest(_password(current_password, salt), verifier):
+                # The externally managed personal Jupyter directory belongs to an
+                # account instance. It must never travel with an application role.
+                db.execute("INSERT OR IGNORE INTO personal_binding(slot,user_id,created,root) "
+                           "SELECT 1,id,created,? FROM users WHERE id=?",
+                           (os.getenv("LABCOMPUTE_PERSONAL_ROOT", ""), actor_id))
+                db.execute("UPDATE users SET role='admin' WHERE id=?", (actor_id,))
+                db.execute("UPDATE users SET role='owner' WHERE id=?", (target,))
+                db.execute("DELETE FROM sessions WHERE user_id IN (?,?)", (actor_id, target))
+                db.execute("DELETE FROM attempts WHERE bucket=?", (bucket,))
+                self._audit(db, actor_id, "account.transfer", target)
+                return
+            db.execute("INSERT INTO attempts VALUES(?,?,1) ON CONFLICT(bucket) DO UPDATE SET failures=failures+1",
+                       (bucket, now))
+            self._audit(db, actor_id, "account.transfer.failed", target)
+        # Commit the failed attempt before reporting it.
+        raise CoreError(403, "Current password is incorrect")
+
+    def personal_access(self, actor_id, db=None):
+        if db is None:
+            with closing(self.connect()) as conn:
+                return self.personal_access(actor_id, conn)
+        row = db.execute("SELECT b.root FROM users u LEFT JOIN personal_binding b ON b.slot=1 "
+                         "WHERE u.id=? AND u.enabled=1 AND u.role='owner' AND u.must_change_password=0 "
+                         "AND (b.slot IS NULL OR (u.id=b.user_id AND u.created=b.created))", (actor_id,)).fetchone()
+        return bool(row and (row["root"] is None or row["root"] == os.getenv("LABCOMPUTE_PERSONAL_ROOT", "")))
+
+    @classmethod
+    def bind_personal_owner(cls, workspace, username):
+        """Offline maintenance only. Never exposed through an HTTP route."""
+        configured = os.getenv("LABCOMPUTE_PERSONAL_ROOT", "")
+        root = Path(configured)
+        if not root.is_absolute() or root == Path(root.anchor) or not root.is_dir() or root.resolve() != root:
+            raise CoreError(422, "Set LABCOMPUTE_PERSONAL_ROOT to the verified, absolute personal folder")
+        # Avoid normal server initialization, which also provisions storage permissions.
+        from .backup import workspace_lock
+        database = workspace / "private" / "state.sqlite3"
+        if not database.is_file() or database.resolve() != database:
+            raise CoreError(422, "Select an existing workspace")
+        with workspace_lock(workspace, maintenance=True), closing(sqlite3.connect(
+                database.as_uri() + "?mode=rw", uri=True)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='personal_binding'").fetchone():
+                raise CoreError(409, "Upgrade the workspace before binding personal storage")
+            if cls._user(db, username)["role"] != "owner":
+                raise CoreError(403, "Specify the current workspace owner")
+            db.execute("INSERT OR REPLACE INTO personal_binding(slot,user_id,created,root) "
+                       "SELECT 1,id,created,? FROM users WHERE id=?", (configured, username))
+            cls._audit(db, "host", "personal.bind", username)
 
     @_account_operation
     def create_account(self, actor_id, username, label, password):
@@ -536,15 +629,19 @@ class Core:
         user = self._user(db, username, initial=True)
         return user | {"directory": str(self.display_homes / user["id"])}
 
-    def session(self, token: str | None) -> dict:
+    def _session(self, db, token: str | None) -> dict:
         if not token or len(token) > 200:
             raise CoreError(401, "Sign in required")
+        row = db.execute("SELECT user_id FROM sessions WHERE key_hash=? AND expires>?",
+                         (_fingerprint(token.encode()), time.time())).fetchone()
+        if not row:
+            raise CoreError(401, "Sign in required")
+        return self._session_user(db, row[0])
+
+    def session(self, token: str | None) -> dict:
         with closing(self.connect()) as db:
-            row = db.execute("SELECT user_id FROM sessions WHERE key_hash=? AND expires>?",
-                             (_fingerprint(token.encode()), time.time())).fetchone()
-            if not row:
-                raise CoreError(401, "Sign in required")
-            return self._session_user(db, row[0])
+            db.execute("BEGIN")
+            return self._session(db, token)
 
     def logout(self, token: str | None):
         if token and len(token) < 201:
@@ -827,7 +924,7 @@ class Core:
                 return self._file_area(actor_id, project_id, conn)
         if project_id.startswith("personal:"):
             area = project_id[len("personal:"):]
-            if self._user(db, actor_id)["role"] != "owner":
+            if not self.personal_access(actor_id, db):
                 raise CoreError(403, "Owner access required")
             root = Path(os.getenv("LABCOMPUTE_PERSONAL_ROOT", ""))
             if (os.getenv("LABCOMPUTE_PERSONAL_FILES") != "1" or not root.is_absolute()

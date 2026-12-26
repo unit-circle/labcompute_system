@@ -74,6 +74,7 @@ def installed_runtime(core, ident):
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
         raise HTTPException(503, 'Interpreter package inventory unavailable') from None
     return {'python': data['python'], 'base_status': 'ready', 'project_status': 'ready',
+            'torch_build': data.get('torch_build'),
             'packages': [dict(p, source='base') for p in sorted(data['packages'], key=lambda p: p['name'].casefold())]}
 
 

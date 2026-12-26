@@ -28,10 +28,17 @@ namespace LabCompute.Desktop {
             catch(IOException){return null;}catch(UnauthorizedAccessException){return null;}
             catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}
         }
-        void RefreshWake(){wake.Visible=HasWake(PowerPath(null));}
-        bool HasWake(string path){var p=ReadPower(path);return p!=null && p.Enabled && !String.IsNullOrEmpty(p.Address);}
+        string verifiedOwnerPath;
+        void RefreshWake(){
+            var path=PowerPath(null);
+            var p=ReadPower(path);
+            bool bound=p!=null && p.Enabled && !String.IsNullOrWhiteSpace(p.Address);
+            wake.Visible=bound || (path!=null && path==verifiedOwnerPath);
+            wake.Text=bound?"远程开机…":"远程开机 · 未配置";
+        }
         void SetPowerAccess(string path,string owner){
-            var p=ReadPower(path);if(p==null)return;
+            verifiedOwnerPath=owner!=null?path:null;
+            var p=ReadPower(path);if(p==null){RefreshWake();return;}
             bool enabled=owner!=null && p.Owner==owner;
             if(p.Enabled!=enabled){p.Enabled=enabled;NetworkOptions.Save(path,p);}
             RefreshWake();
@@ -39,9 +46,32 @@ namespace LabCompute.Desktop {
         int powerEpoch;
         async Task SyncPowerAccess(Uri origin){
             int epoch=++powerEpoch;
-            string path=PowerPath(origin);if(ReadPower(path)==null)return;
+            string path=PowerPath(origin);
+            verifiedOwnerPath=null;
             string owner=await Account(origin,true);
             if(epoch==powerEpoch && origin==server && view.Visible)SetPowerAccess(path,owner);
+        }
+        // Readiness only. The web page never receives the BMC address or credentials.
+        async Task ChassisMessage(Uri origin,string type,string id,Action<object> reply){
+            string path=PowerPath(origin);
+            int epoch=powerEpoch;
+            var owner=await Account(origin,true);
+            if(path==null || owner==null || epoch!=powerEpoch || origin!=server || !view.Visible || path!=PowerPath(origin)){
+                reply(new{type="power-result",id=id,error="session"});return;
+            }
+            var profile=ReadPower(path);
+            bool bound=profile!=null && profile.Owner==owner && !String.IsNullOrWhiteSpace(profile.Address);
+            if(type=="power-setup" || (type=="power-open" && !bound)){
+                await ConfigureChassis(origin);
+                if(epoch!=powerEpoch || origin!=server || !view.Visible || path!=PowerPath(origin))return;
+                profile=ReadPower(path);
+                bound=profile!=null && profile.Owner==owner && !String.IsNullOrWhiteSpace(profile.Address);
+            }else if(type=="power-open" && !configuringChassis){
+                configuringChassis=true;
+                try{using(var dialog=new ChassisPowerDialog(profile.Address,false))dialog.ShowDialog(this);}
+                finally{configuringChassis=false;}
+            }
+            if(epoch==powerEpoch)reply(new{type="power-result",id=id,configured=bound});
         }
         async Task ConfigureChassis(Uri origin){
             if(configuringChassis)return;
@@ -50,7 +80,7 @@ namespace LabCompute.Desktop {
                 string path=PowerPath(origin),owner=await Account(origin,true);
                 if(owner==null || server!=origin || !view.Visible)return;
                 var profile=ReadPower(path);
-                using(var dialog=new ChassisPowerDialog(profile==null?"":profile.Address,true)){
+                using(var dialog=new ChassisPowerDialog(profile==null || profile.Owner!=owner?"":profile.Address,true)){
                     if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                     if(await Account(origin,true)!=owner || server!=origin || !view.Visible || PowerPath(origin)!=path)return;
                     NetworkOptions.Save(path,new ChassisProfile{Address=dialog.Address,Owner=owner,Enabled=true});
@@ -60,7 +90,12 @@ namespace LabCompute.Desktop {
         }
         void OpenChassis(){
             var p=ReadPower(PowerPath(null));
-            if(p==null||!p.Enabled||view.Visible)return;
+            if(view.Visible)return;
+            if(p==null||!p.Enabled||String.IsNullOrWhiteSpace(p.Address)){
+                if(verifiedOwnerPath!=null && verifiedOwnerPath==PowerPath(null))
+                    MessageBox.Show(this,"此电脑尚未绑定机箱。请在服务器在线时用群主登录，打开“服务器管理 → 电源 → 配置 BMC”。","远程开机");
+                return;
+            }
             using(var dialog=new ChassisPowerDialog(p.Address,false))dialog.ShowDialog(this);
         }
     }
