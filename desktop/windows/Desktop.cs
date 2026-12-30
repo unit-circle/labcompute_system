@@ -90,7 +90,7 @@ namespace LabCompute.Desktop {
             }catch(Exception ex){MessageBox.Show(this,ex.Message,"连接设置");}
         }
         async Task ImportInvitation(){
-            if(connecting || updating)return;
+            if(connecting || updating || quickRequest!=null)return;
             using(var pick=new OpenFileDialog{Filter="LabCompute 连接文件 (*.labconnect)|*.labconnect",Title="导入实验室连接文件"}){
                 if(pick.ShowDialog(this)!=DialogResult.OK)return;
                 try{
@@ -137,6 +137,7 @@ namespace LabCompute.Desktop {
         readonly Panel connect = new Panel { Dock = DockStyle.Fill, BackColor = Color.FromArgb(16,23,28) };
         readonly TextBox address = new TextBox { Width = 434, BorderStyle=BorderStyle.None, Font = new Font("Segoe UI",12), BackColor=Color.FromArgb(17,28,34), ForeColor=Color.WhiteSmoke };
         readonly Label note = new Label { AutoSize = true, MaximumSize = new Size(464,0), ForeColor = Color.FromArgb(177,199,209), Margin=new Padding(3,10,3,12) };
+        readonly Control[] connectionInputs;
         readonly Button enter = new Button { Text = "连接工作区", Width = 464, Height = 44, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(131,228,187), ForeColor = Color.FromArgb(9,44,34) };
         static WebView2 NewView() { return new WebView2 { Dock = DockStyle.Fill, Visible = false, DefaultBackgroundColor = Color.FromArgb(17,18,17) }; }
         WebView2 view = NewView();
@@ -188,7 +189,20 @@ namespace LabCompute.Desktop {
             stack.Controls.Add(options);
             address.TextChanged+=(s,e)=>RefreshWake();
             stack.Controls.Add(new Panel{Width=464,Height=1,Margin=new Padding(3,10,3,9),BackColor=Color.FromArgb(48,65,74)});
-            AddUpdateButton(stack);
+            var update=AddUpdateButton(stack);
+            // Keep disabled labels legible while an SSH or chassis check is in flight.
+            foreach(var button in new[]{enter,invite,modes,changeServer,wake,update}){
+                button.Paint+=(s,e)=>{
+                    var b=(Button)s;
+                    if(b.Enabled)return;
+                    var area=Rectangle.Inflate(b.ClientRectangle,-b.FlatAppearance.BorderSize,-b.FlatAppearance.BorderSize);
+                    using(var brush=new SolidBrush(b==enter?Color.FromArgb(41,66,68):stack.BackColor))
+                        e.Graphics.FillRectangle(brush,area);
+                    TextRenderer.DrawText(e.Graphics,b.Text,b.Font,area,Color.FromArgb(158,184,193),
+                        TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine);
+                };
+            }
+            connectionInputs=new Control[]{address,enter,invite,options,update};
             connect.Controls.Add(stack);
             Action center = () => stack.Location = new Point(Math.Max(4,(connect.Width-stack.Width)/2), Math.Max(4,(connect.Height-stack.Height)/2));
             stack.SizeChanged += (s,e) => center(); connect.Resize += (s,e) => center();
@@ -230,7 +244,8 @@ namespace LabCompute.Desktop {
             ShowConnection(sshProfilePath==null ? "输入 LabCompute 服务地址。" : "使用已配置的 SSH 身份连接实验室服务器。");
         }
         void SshDisconnected() {
-            if(closing || connecting) return;
+            if(closing || connecting || (server==null && connect.Visible))return;
+            bool off=quickBinding!=null && quickPhase=="confirmed-off" && DateTime.UtcNow<offHintUntil;
             server=null;
             ReleaseLink();CancelAi();
             foreach(Form tool in OwnedForms) tool.Close();
@@ -239,11 +254,14 @@ namespace LabCompute.Desktop {
             view=NewView();
             Controls.Add(view);
             Text="LabCompute · "+ssh.Name+" · 未连接";
-            ShowConnection("到 "+ssh.Destination+" 的 SSH 连接已断开。机箱电源状态未知。点击“连接服务器”重试。");
+            bool checking=shutdownCheck!=null;
+            ShowConnection(off?"SSH 已断开。BMC 刚刚已确认机箱关机。":
+                checking?"SSH 已断开，正在通过 BMC 确认是否已关机…":
+                "到 "+ssh.Destination+" 的 SSH 连接已断开。机箱电源状态未知。点击“连接服务器”重试。",checking);
         }
-        void ShowConnection(string message) {
+        void ShowConnection(string message,bool keepShutdownCheck=false) {
             if(closing)return;
-            HideQuickPower();
+            HideQuickPower(keepShutdownCheck);
             CancelAi();view.Visible=false; connect.Visible=true; note.Text=message;RefreshWake();
             if(address.ReadOnly) enter.Focus(); else {address.Focus();address.SelectAll();}
         }
@@ -275,11 +293,14 @@ namespace LabCompute.Desktop {
         }
         async Task OpenServer() {
             if(connecting || updating || quickRequest!=null) return;
+            CancelShutdownCheck();
             Uri candidate=null;
             if(sshProfilePath==null && !Program.AcceptAddress(address.Text.Trim(),out candidate)) { note.Text="请输入 HTTPS 服务根地址，本机也支持 http://127.0.0.1:端口/。";return; }
             connecting=true; enter.Enabled=false;
             try {
-                note.Text="正在连接 "+(sshProfilePath==null ? candidate.Authority : "SSH 工作区")+"…";
+                bool quick=RefreshWake();
+                note.Text="正在连接 "+(sshProfilePath==null ? candidate.Authority : "SSH 工作区")+"…"+
+                    (quick?" 若连接失败，可点击「一键开机」。":"");
                 if(sshProfilePath==null) Text="LabCompute · "+candidate.Authority+" · 连接中";
                 if(sshProfilePath!=null) {
                     if(ssh==null) {
@@ -342,7 +363,10 @@ namespace LabCompute.Desktop {
                 else if(candidate!=null && !closing) Text="LabCompute · "+candidate.Authority+" · 未连接";
                 ShowConnection("连接失败。请核对服务器地址和网络，然后点击连接重试。 " + (ssh!=null&&ssh.Imported?"请确认邀请有效且服务器可达。":ex.Message));
             }
-            finally {if(!closing)enter.Enabled=true;connecting=false;}
+            finally {
+                connecting=false;
+                if(!closing){enter.Enabled=true;RefreshWake();}
+            }
         }
         async void OpenTool(Uri destination) {
             var panel=new Form {Text="LabCompute · "+destination.Host, Width=1100, Height=800,StartPosition=FormStartPosition.CenterParent};

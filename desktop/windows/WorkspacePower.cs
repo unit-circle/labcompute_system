@@ -34,12 +34,17 @@ namespace LabCompute.Desktop {
             catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}
         }
         string verifiedOwnerPath;
-        void RefreshWake(){
+        bool RefreshWake(){
             var path=PowerPath(null);
             var p=ReadPower(path);
             bool bound=p!=null && p.Enabled && !String.IsNullOrWhiteSpace(p.Address);
+            bool quick=bound && p.QuickPower;
             wake.Visible=bound || (path!=null && path==verifiedOwnerPath);
-            wake.Text=bound?(p.QuickPower?"一键开机":"远程开机…"):"远程开机 · 未配置";
+            // A connection attempt blocks quick power. Never queue a click for later.
+            wake.Enabled=quickRequest==null && !(quick && connecting);
+            wake.Text=quick?(connecting?"一键开机（连接中）":"一键开机"):
+                bound?"远程开机…":"远程开机 · 未配置";
+            return quick;
         }
         void SetPowerAccess(string path,string owner){
             verifiedOwnerPath=owner!=null?path:null;
@@ -133,10 +138,15 @@ namespace LabCompute.Desktop {
             if(p==null||!p.Enabled||String.IsNullOrWhiteSpace(p.Address)){
                 if(verifiedOwnerPath!=null && verifiedOwnerPath==PowerPath(null))
                     MessageBox.Show(this,"此电脑尚未绑定机箱。请在服务器在线时用群主登录，打开“服务器管理 → 电源 → 配置 BMC”。","远程开机");
+                else OfflineBindingChanged();
                 return;
             }
             if(p.QuickPower){await RunQuickPower(true,true);return;}
             using(var dialog=new ChassisPowerDialog(p.Address,false,p.CertificateSha256))dialog.ShowDialog(this);
+        }
+        void OfflineBindingChanged(){
+            note.Text="本机的机箱配置已变更或无法读取。请核对工作区和 BMC 设置，未发送开机请求。";
+            RefreshWake();
         }
     }
 }

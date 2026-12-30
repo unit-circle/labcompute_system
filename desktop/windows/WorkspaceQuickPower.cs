@@ -5,7 +5,8 @@ using System.Threading.Tasks;
 
 namespace LabCompute.Desktop {
     sealed partial class Workspace {
-        CancellationTokenSource quickRequest;
+        CancellationTokenSource quickRequest,shutdownCheck;
+        DateTime offHintUntil;
         string quickBinding,quickPhase,quickProof;
         int quickLeft,quickGeneration;
 
@@ -23,10 +24,21 @@ namespace LabCompute.Desktop {
                 here.GetLeftPart(UriPartial.Authority)==origin.GetLeftPart(UriPartial.Authority) &&
                 here.AbsolutePath=="/" && (here.Fragment=="#power" || here.Fragment.StartsWith("#power?",StringComparison.Ordinal));
         }
-        void HideQuickPower(){
+        void CancelShutdownCheck(){
+            var check=shutdownCheck;
+            shutdownCheck=null;
+            if(check!=null)check.Cancel();
+        }
+        void HideQuickPower(bool keepShutdownCheck=false){
             quickBinding=null;
             quickPhase=null;quickLeft=0;
             quickGeneration++;
+            // Only the read-only confirmation may outlive a lost SSH tunnel.
+            if(keepShutdownCheck && shutdownCheck!=null && quickRequest==shutdownCheck){
+                quickRequest=null;
+                return;
+            }
+            CancelShutdownCheck();
             if(quickRequest!=null)quickRequest.Cancel();
         }
         void ShowQuickPower(ChassisProfile p,string path){
@@ -49,22 +61,55 @@ namespace LabCompute.Desktop {
             quickLeft=left;
             view.CoreWebView2.PostWebMessageAsJson(codec.Serialize(new{type="power-progress",phase=phase,left=left}));
         }
+        void SetOfflinePowerBusy(bool busy){
+            // Disable every input, keeping the progress label readable on a dark background.
+            foreach(var input in connectionInputs)input.Enabled=!busy;
+            if(busy){
+                wake.Text="核对中…";
+                note.Text="正在核对机箱状态…";
+            }
+        }
+        async Task ConfirmShutdown(ChassisPower bmc,Uri target,string path,string key,int epoch,
+                                   CancellationTokenSource pending){
+            shutdownCheck=pending;
+            QuickProgress("waiting-off");
+            Func<bool> current=()=>{
+                if(closing || shutdownCheck!=pending || updating || connecting || epoch!=powerEpoch ||
+                   path!=PowerPath(server))return false;
+                var bound=ReadPower(path);
+                return bound!=null && bound.Enabled && bound.QuickPower && bound.VaultKey(path)==key;
+            };
+            string result;
+            try{result=await bmc.ObserveShutdown(target,pending.Token,current);}
+            catch(Exception){result="unverified";}
+            if(closing || shutdownCheck!=pending || pending.IsCancellationRequested)return;
+            if(server==null && connect.Visible && path==PowerPath(null) && !updating && !connecting){
+                note.Text=result=="confirmed-off"?"BMC 已确认机箱关机。":
+                    result=="still-on"?"SSH 已断开，但 BMC 仍报告机箱开机。请查看远程控制台，未强制断电。":
+                    "SSH 已断开，未能从 BMC 确认关机。请检查机箱状态，未再次发送关机请求。";
+            }else if(quickBinding==key && epoch==powerEpoch){
+                // An SSH keepalive can fail after Redfish already reported Off.
+                if(result=="confirmed-off")offHintUntil=DateTime.UtcNow.AddMinutes(1);
+                QuickProgress(result);
+            }
+        }
         async Task RunQuickPower(bool start,bool offline){
             if(quickRequest!=null || configuringChassis || closing || updating || connecting)return;
             var origin=offline?null:server;
             if(offline?(!start || view.Visible || !connect.Visible):(quickBinding==null || !IsPowerPage(origin)))return;
+            CancelShutdownCheck();
             int epoch=powerEpoch,generation=quickGeneration;
             string path=PowerPath(origin);
             var p=ReadPower(path);
             if(p==null || !p.Enabled || !p.QuickPower){
-                if(!offline)QuickProgress("invalid");
+                if(offline)OfflineBindingChanged();else QuickProgress("invalid");
                 return;
             }
             var pending=new CancellationTokenSource();
             quickRequest=pending;
             var token=pending.Token;
             wake.Enabled=false;
-            if(offline)connect.Enabled=false;
+            if(offline)SetOfflinePowerBusy(true);
             bool dispatching=false;
             try{
                 string key=p.VaultKey(path);
@@ -82,8 +127,7 @@ namespace LabCompute.Desktop {
                         await Task.Delay(1000,token);
                     }
                 }
-                if(offline)note.Text="正在核对机箱状态…";
-                else QuickProgress("checking");
+                if(!offline)QuickProgress("checking");
                 // Recheck the current owner after the cancellation window. Offline
                 // access is limited to starting the previously enabled chassis.
                 if(!offline && await PowerOwner(origin,path,epoch)!=p.Owner)
@@ -101,8 +145,10 @@ namespace LabCompute.Desktop {
                     bool sent=start?await bmc.Start(target,token):await bmc.Shutdown(target,token);
                     if(closing)return;
                     if(offline)note.Text=sent?"机箱已受理开机请求，系统启动后即可连接。":"机箱已开机，无需重复操作。";
-                    else if(origin==server && epoch==powerEpoch && generation==quickGeneration && quickBinding==key)
-                        QuickProgress(sent?(start?"started":"stopped"):(start?"already-on":"already-off"));
+                    else if(origin==server && epoch==powerEpoch && generation==quickGeneration && quickBinding==key){
+                        if(!start && sent)await ConfirmShutdown(bmc,target,path,key,epoch,pending);
+                        else QuickProgress(sent?"started":(start?"already-on":"already-off"));
+                    }
                 }
             }catch(Exception ex){
                 if(closing)return;
@@ -112,11 +158,16 @@ namespace LabCompute.Desktop {
                     QuickProgress(ex is InvalidDataException?(dispatching?"rejected":"invalid"):
                         dispatching?"no-reply":token.IsCancellationRequested?"cancelled":"failed");
             }finally{
-                quickPhase=null;quickLeft=0;
-                quickRequest=null;pending.Dispose();
-                if(!closing){
-                    if(offline)connect.Enabled=true;
-                    wake.Enabled=true;
+                if(shutdownCheck==pending)shutdownCheck=null;
+                bool owned=quickRequest==pending;
+                if(owned){
+                    if(quickPhase!="confirmed-off")quickPhase=null;
+                    quickLeft=0;quickRequest=null;
+                }
+                pending.Dispose();
+                if(!closing && owned){
+                    if(offline)SetOfflinePowerBusy(false);
+                    RefreshWake();
                 }
             }
         }

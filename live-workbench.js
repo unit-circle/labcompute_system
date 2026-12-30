@@ -96,6 +96,10 @@ export function mountChassis(shell,signal){
     cancelled:t('已取消关机，未发送请求。','Shutdown cancelled. No request sent.'),
     started:t('机箱已受理开机请求，系统启动后即可连接。','Startup accepted. Connect once the OS is ready.'),
     stopped:t('机箱已受理正常关机请求，等待系统退出。','Graceful shutdown accepted. Waiting for the OS to stop.'),
+    'waiting-off':t('关机请求已受理，正在通过 BMC 确认机箱状态…','Shutdown accepted. Checking chassis power via the BMC…'),
+    'confirmed-off':t('BMC 已确认机箱关机。','The BMC confirmed the chassis is off.'),
+    'still-on':t('BMC 仍报告机箱开机。请查看远程控制台，未强制断电。','The BMC still reports power on. Check the remote console. No forced shutdown was issued.'),
+    unverified:t('未能从 BMC 确认关机。请检查机箱状态，未再次发送关机请求。','Shutdown could not be confirmed. Check chassis power. No further shutdown request was sent.'),
     'already-on':t('机箱已开机，无需重复操作。','The chassis is already on.'),
     'already-off':t('机箱已关机，无需重复操作。','The chassis is already off.'),
     missing:t('本机没有保存登录信息，请重新配置 BMC。','No saved sign-in on this PC. Configure the BMC again.'),
@@ -106,7 +110,7 @@ export function mountChassis(shell,signal){
   };
   function progress(phase,left){
     const countdown=phase==='countdown';
-    const busy=countdown||['checking','starting','stopping'].includes(phase);
+    const busy=countdown||['checking','starting','stopping','waiting-off'].includes(phase);
     // Keep the cancel target under the pointer when the menu disappears.
     if(busy&&!split.style.minWidth){
       split.style.minWidth=split.getBoundingClientRect().width+'px';

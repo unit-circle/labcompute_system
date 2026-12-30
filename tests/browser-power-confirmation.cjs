@@ -116,6 +116,20 @@ withPortalBrowser(async(browser,base)=>{
   await stop.waitFor();
   assert.deepEqual(await page.evaluate(()=>window.gestures),['start','shutdown','cancel']);
   assert.equal(submissions.length,beforeQuick);
+  const report=phase=>page.evaluate(phase=>window.chrome.webview.dispatchEvent(
+    new MessageEvent('message',{data:{type:'power-progress',phase}})),phase);
+  await report('waiting-off');
+  assert.match(await hint.innerText(),/正在通过 BMC/);
+  for(const button of [start,stop,reboot,setup])assert.ok(await button.isDisabled());
+  await report('still-on');
+  assert.match(await hint.innerText(),/仍报告机箱开机/);
+  assert.ok(await stop.isEnabled());
+  await report('unverified');
+  assert.match(await hint.innerText(),/未能从 BMC 确认/);
+  await report('confirmed-off');
+  assert.match(await hint.innerText(),/已确认机箱关机/);
+  assert.equal(submissions.length,beforeQuick);
+  assert.deepEqual(await page.evaluate(()=>window.gestures),['start','shutdown','cancel']);
   await page.locator('.power-stop summary').click();
   await systemOff.click();
   await hostname.waitFor();
@@ -137,6 +151,22 @@ withPortalBrowser(async(browser,base)=>{
   assert.equal(await page.locator('.power-stop summary').isVisible(),false);
   assert.ok(await stop.isEnabled());
   allowSystem=true;
+  for(const [theme,lang,width] of [['dark','en',760],['light','zh',1536]]){
+    await page.evaluate(prefs=>localStorage.setItem('labcompute.appearance.v1',JSON.stringify(prefs)),{theme,lang});
+    await page.setViewportSize({width,height:880});
+    await page.reload();
+    await page.locator('[data-wake-state]').filter({hasText:lang==='en'?'BMC not configured':'尚未配置'}).waitFor();
+    await page.evaluate(()=>{window.quick=true});
+    await setup.click();
+    await start.waitFor();
+    assert.equal(await page.locator('html').getAttribute('data-theme'),theme);
+    await report('waiting-off');
+    assert.ok(await stop.isDisabled());
+    await report('still-on');
+    assert.match(await hint.innerText(),lang==='en'?/still reports power on/:/仍报告机箱开机/);
+    assert.ok(await hint.evaluate(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=window.innerWidth+1));
+    assert.ok(await stop.isEnabled());
+  }
   role='admin';await page.reload();
   await page.locator('[data-power-outcome]').waitFor();
   assert.equal(await page.locator('[data-wake-open],[data-operation=poweroff],[data-operation=reboot]').count(),0);

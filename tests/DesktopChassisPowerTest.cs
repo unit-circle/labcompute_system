@@ -14,7 +14,7 @@ class DesktopChassisPowerTest {
         public string State="Off", Member=SystemPath, Target=SystemPath+"/Actions/ComputerSystem.Reset";
         public string Allowed="[\"On\"]", ExpectedReset="On";
         public bool Multiple, Deny, DenyPost;
-        public int Posts;
+        public int Posts,Reads;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage req,CancellationToken token){
             Check(req.RequestUri.GetLeftPart(UriPartial.Authority)=="https://bmc.invalid","unexpected destination");
             Check(req.Headers.Authorization.Scheme=="Basic","expected authentication");
@@ -30,6 +30,7 @@ class DesktopChassisPowerTest {
             if(path=="/redfish/v1/Systems")
                 body="{\"Members\":[{\"@odata.id\":\""+Member+"\"}"+(Multiple?",{\"@odata.id\":\"/redfish/v1/Systems/other\"}":"")+"]}";
             else {
+                Reads++;
                 Check(path==Member,"wrong system");
                 body="{\"Name\":\"Test chassis\",\"PowerState\":\""+State+"\",\"Actions\":{\"#ComputerSystem.Reset\":{"+
                      "\"target\":"+(Target==null?"null":"\""+Target+"\"")+
@@ -67,6 +68,25 @@ class DesktopChassisPowerTest {
             var r=await api.Read(token);
             Check(r.CanShutdown && !r.CanStart,"graceful shutdown capability");
             Check(await api.Shutdown(r.SystemUri,token),"shutdown was not submitted");
+            Check(await api.ObserveShutdown(r.SystemUri,token,()=>true,0)=="confirmed-off","missed power off");
+            c.State="On";int before=c.Reads;
+            Check(await api.ObserveShutdown(r.SystemUri,token,()=>true,0)=="still-on","accepted treated as off");
+            Check(c.Reads-before==12 && c.Posts==1,"unbounded check or duplicate shutdown");
+            c.State="PoweringOff";
+            Check(await api.ObserveShutdown(r.SystemUri,token,()=>true,0)=="unverified","transition treated as off");
+            c.State="Unknown";
+            Check(await api.ObserveShutdown(r.SystemUri,token,()=>true,0)=="unverified","unknown treated as off");
+            before=c.Reads;
+            Check(await api.ObserveShutdown(r.SystemUri,token,()=>false,0)=="unverified" && before==c.Reads,"read after workspace switch");
+            var cancelled=new CancellationToken(true);
+            try{await api.ObserveShutdown(r.SystemUri,cancelled,()=>true,0);throw new Exception("missed cancellation");}
+            catch(OperationCanceledException){}
+            c.State="Off";int bound=0;
+            Check(await api.ObserveShutdown(r.SystemUri,token,()=>++bound==1,0)=="unverified","reported after binding change");
+            c.Deny=true;
+            await Rejected(()=>api.ObserveShutdown(r.SystemUri,token,()=>true,0));
+            c.Deny=false;
+            Check(c.Posts==1,"confirmation sent another mutation");
             Check(!await api.Shutdown(r.SystemUri,token),"already off");
             foreach(string state in new[]{"PoweringOn","PoweringOff","Unknown","StandbyOffline"}){
                 c.State=state;await Rejected(()=>api.Shutdown(r.SystemUri,token));

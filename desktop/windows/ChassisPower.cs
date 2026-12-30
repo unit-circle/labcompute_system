@@ -174,6 +174,22 @@ namespace LabCompute.Desktop {
                 throw new InvalidDataException("目标机箱已变更，请重新查询。");
             return fresh;
         }
+        // Poll only the selected system. An accepted reset and a lost SSH connection
+        // are both insufficient evidence of power-off. Never retry the POST.
+        internal async Task<string> ObserveShutdown(Uri expected, CancellationToken token,
+            Func<bool> current, int intervalMs=6000) {
+            for(int i=0;i<12;i++){
+                await Task.Delay(intervalMs,token);
+                token.ThrowIfCancellationRequested();
+                if(!current())return "unverified";
+                string state=(await ReadExpected(expected,token)).State;
+                if(!current())return "unverified";
+                if(state=="Off")return "confirmed-off";
+                if(state!="On" && state!="PoweringOff")return "unverified";
+                if(i==11 && state=="On")return "still-on";
+            }
+            return "unverified";
+        }
         internal async Task<bool> Start(Uri expected,CancellationToken token) {
             var fresh=await ReadExpected(expected,token);
             if(fresh.State=="On")return false;

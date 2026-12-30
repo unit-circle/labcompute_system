@@ -19,7 +19,7 @@ namespace LabCompute.Desktop {
         }
 
         // Available even when the server, network tunnel or login page cannot open.
-        void AddUpdateButton(FlowLayoutPanel stack) {
+        Button AddUpdateButton(FlowLayoutPanel stack) {
             connect.AutoScroll=true;
             var button=new Button {AutoSize=true,Cursor=Cursors.Hand,FlatStyle=FlatStyle.Flat,ForeColor=Color.FromArgb(131,228,187)};
             button.FlatAppearance.BorderSize=0;
@@ -30,6 +30,7 @@ namespace LabCompute.Desktop {
             stack.Controls.Add(button);
             button.Click+=async(s,e)=>{
                 if(updating || connecting)return;
+                CancelShutdownCheck();
                 var target=latestRelease;
                 bool install=target!=null && target.Available && InstalledDesktop();
                 note.Text=install ? "正在复核更新并下载安装包…" : "正在检查 GitHub 正式版本…";
@@ -61,6 +62,7 @@ namespace LabCompute.Desktop {
                 if(installing && e.CloseReason==CloseReason.UserClosing)e.Cancel=true;
                 if(!e.Cancel)updateLifetime.Cancel();
             };
+            return button;
         }
 
         async Task UpdateMessage(object sender,Uri origin,string type,object message,Action<object> reply) {
