@@ -11,6 +11,7 @@ namespace LabCompute.Desktop {
         bool configuringChassis;
         public sealed class ChassisProfile {
             public string Address {get;set;}
+            public string CertificateSha256 {get;set;}
             public string Owner {get;set;}
             public bool Enabled {get;set;}
         }
@@ -68,7 +69,7 @@ namespace LabCompute.Desktop {
                 bound=profile!=null && profile.Owner==owner && !String.IsNullOrWhiteSpace(profile.Address);
             }else if(type=="power-open" && !configuringChassis){
                 configuringChassis=true;
-                try{using(var dialog=new ChassisPowerDialog(profile.Address,false))dialog.ShowDialog(this);}
+                try{using(var dialog=new ChassisPowerDialog(profile.Address,false,profile.CertificateSha256))dialog.ShowDialog(this);}
                 finally{configuringChassis=false;}
             }
             if(epoch==powerEpoch)reply(new{type="power-result",id=id,configured=bound});
@@ -80,10 +81,13 @@ namespace LabCompute.Desktop {
                 string path=PowerPath(origin),owner=await Account(origin,true);
                 if(owner==null || server!=origin || !view.Visible)return;
                 var profile=ReadPower(path);
-                using(var dialog=new ChassisPowerDialog(profile==null || profile.Owner!=owner?"":profile.Address,true)){
+                if(profile!=null && profile.Owner!=owner)profile=null;
+                using(var dialog=new ChassisPowerDialog(profile==null?"":profile.Address,true,
+                                                       profile==null?null:profile.CertificateSha256)){
                     if(dialog.ShowDialog(this)!=DialogResult.OK)return;
                     if(await Account(origin,true)!=owner || server!=origin || !view.Visible || PowerPath(origin)!=path)return;
-                    NetworkOptions.Save(path,new ChassisProfile{Address=dialog.Address,Owner=owner,Enabled=true});
+                    NetworkOptions.Save(path,new ChassisProfile{Address=dialog.Address,Owner=owner,Enabled=true,
+                                                              CertificateSha256=dialog.CertificateSha256});
                     RefreshWake();MessageBox.Show(this,"此电脑的连接页已启用“远程开机”。","远程开机");
                 }
             }finally{configuringChassis=false;}
@@ -96,7 +100,7 @@ namespace LabCompute.Desktop {
                     MessageBox.Show(this,"此电脑尚未绑定机箱。请在服务器在线时用群主登录，打开“服务器管理 → 电源 → 配置 BMC”。","远程开机");
                 return;
             }
-            using(var dialog=new ChassisPowerDialog(p.Address,false))dialog.ShowDialog(this);
+            using(var dialog=new ChassisPowerDialog(p.Address,false,p.CertificateSha256))dialog.ShowDialog(this);
         }
     }
 }

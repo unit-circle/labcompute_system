@@ -4,6 +4,9 @@ using System.IO;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -21,23 +24,88 @@ namespace LabCompute.Desktop {
             public bool CanStart;
             public string Name, State;
         }
-        internal ChassisPower(string address, string user, string password, HttpMessageHandler handler = null) {
+        // A missing pin is the original Windows trust policy. Never silently treat a
+        // malformed or incomplete pin as permission to use another certificate.
+        internal static string NormalizeFingerprint(string value) {
+            if(value==null)return null;
+            string compact=System.Text.RegularExpressions.Regex.Replace(value, @"[\s:-]", "");
+            if(!System.Text.RegularExpressions.Regex.IsMatch(compact, @"\A[0-9a-fA-F]{64}\z"))
+                throw new InvalidDataException("请粘贴完整的 SHA-256 证书指纹（64 位十六进制）。");
+            return compact.ToUpperInvariant();
+        }
+        internal static string FingerprintOf(X509Certificate2 leaf) {
+            using(var hash=SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(leaf.RawData)).Replace("-","");
+        }
+        internal static bool MatchesCertificate(Uri expected, Uri actual, string pin, X509Certificate2 leaf,
+                                                X509Chain chain, SslPolicyErrors errors) {
+            if(actual==null || actual.Scheme!=Uri.UriSchemeHttps || actual.UserInfo.Length!=0 ||
+               actual.GetLeftPart(UriPartial.Authority)!=expected.GetLeftPart(UriPartial.Authority) ||
+               leaf==null || String.IsNullOrEmpty(pin) ||
+               (errors & ~(SslPolicyErrors.RemoteCertificateNameMismatch | SslPolicyErrors.RemoteCertificateChainErrors))!=0)
+                return false;
+            DateTime now=DateTime.UtcNow;
+            if(now<leaf.NotBefore.ToUniversalTime() || now>leaf.NotAfter.ToUniversalTime() ||
+               !String.Equals(FingerprintOf(leaf),pin,StringComparison.Ordinal))return false;
+            // A locally verified, self-issued leaf may use its factory name and
+            // have no trusted root. Continue rejecting all other chain failures.
+            if((errors & SslPolicyErrors.RemoteCertificateChainErrors)!=0) {
+                if(chain==null || !leaf.SubjectName.RawData.SequenceEqual(leaf.IssuerName.RawData))return false;
+                var status=chain.ChainStatus;
+                if(!status.Any(item=>item.Status==X509ChainStatusFlags.UntrustedRoot) ||
+                   status.Any(item=>(item.Status & ~X509ChainStatusFlags.UntrustedRoot)!=0))return false;
+            }
+            return true;
+        }
+        static Uri Endpoint(string address) {
             Uri endpoint;
             if (!Uri.TryCreate(address, UriKind.Absolute, out endpoint) || endpoint.Scheme != "https" ||
                 endpoint.UserInfo.Length != 0 || endpoint.Query.Length != 0 || endpoint.Fragment.Length != 0)
                 throw new InvalidDataException("请填写管理控制器的 HTTPS 根地址或 Redfish 系统地址。");
+            return endpoint;
+        }
+        static HttpClient DirectClient(Uri origin, string fingerprint, HttpMessageHandler handler) {
+            string pin=NormalizeFingerprint(fingerprint);
+            if(handler==null) {
+                var direct=new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false, UseProxy=false };
+                if(pin!=null)
+                    direct.ServerCertificateCustomValidationCallback=(request,leaf,chain,errors)=>
+                        request!=null && MatchesCertificate(origin,request.RequestUri,pin,leaf,chain,errors);
+                handler=direct;
+            }else if(pin!=null)throw new InvalidOperationException("指纹验证必须使用直连 HTTPS。");
+            var http=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(8),MaxResponseContentBufferSize=1024*1024};
+            http.DefaultRequestHeaders.Accept.ParseAdd("application/json");
+            return http;
+        }
+        // No authentication header or cookies during the independent TLS check.
+        internal static async Task<string> CheckCertificate(string address,string fingerprint,CancellationToken token) {
+            var root=new Uri(Endpoint(address),"/redfish/v1/");
+            using(var http=DirectClient(root,fingerprint,null))
+            using(var response=await http.GetAsync(root,token)) {
+                if(response.StatusCode==System.Net.HttpStatusCode.Unauthorized)
+                    return "证书验证通过。控制器需要登录，请查询机箱状态。";
+                if(response.StatusCode==System.Net.HttpStatusCode.Forbidden)
+                    return "证书验证通过。控制器拒绝匿名访问，请登录后查询机箱状态。";
+                Ensure(response);
+                var data=new JavaScriptSerializer().DeserializeObject(await response.Content.ReadAsStringAsync());
+                string version=Field(data,"RedfishVersion") as string;
+                if(version==null || !System.Text.RegularExpressions.Regex.IsMatch(version,@"\A[0-9.]{1,20}\z"))
+                    throw new InvalidDataException("证书验证通过，但未识别到 Redfish 服务。请核对管理口地址。");
+                return "证书验证通过 · Redfish "+version+" · 尚未登录";
+            }
+        }
+        internal ChassisPower(string address, string user, string password, HttpMessageHandler handler = null,
+                              string fingerprint = null) {
+            Uri endpoint=Endpoint(address);
             origin = new Uri(endpoint.GetLeftPart(UriPartial.Authority));
             string path = endpoint.AbsolutePath.TrimEnd('/');
             if (path != "" && path != "/redfish/v1" && path != "/redfish/v1/Systems")
                 configuredSystem = SystemLink(path);
             if (String.IsNullOrWhiteSpace(user) || user.Contains(":") || String.IsNullOrEmpty(password))
                 throw new InvalidDataException("请输入有权管理此机箱的 BMC 账号和密码。");
-            client = new HttpClient(handler ?? new HttpClientHandler { AllowAutoRedirect=false, UseCookies=false, UseProxy=false });
-            client.Timeout = TimeSpan.FromSeconds(8);
-            client.MaxResponseContentBufferSize = 1024*1024;
+            client = DirectClient(origin,fingerprint,handler);
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
                 Convert.ToBase64String(Encoding.UTF8.GetBytes(user+":"+password)));
-            client.DefaultRequestHeaders.Accept.ParseAdd("application/json");
         }
         Uri Link(string value) {
             Uri result;
