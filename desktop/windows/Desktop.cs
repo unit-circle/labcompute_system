@@ -69,7 +69,7 @@ namespace LabCompute.Desktop {
             }
         }
         void ConfigureSsh(bool changeServer=false){
-            if(connecting || updating)return;
+            if(connecting || updating || quickRequest!=null)return;
             try{
                 if(ssh!=null&&!changeServer){ChooseMode(ssh);return;}
                 using(var form=new NewSshProfile(settingsRoot)){
@@ -193,6 +193,7 @@ namespace LabCompute.Desktop {
             Action center = () => stack.Location = new Point(Math.Max(4,(connect.Width-stack.Width)/2), Math.Max(4,(connect.Height-stack.Height)/2));
             stack.SizeChanged += (s,e) => center(); connect.Resize += (s,e) => center();
             Controls.Add(view); Controls.Add(connect);
+            InitQuickPower();
             enter.Click += async (s,e) => await OpenServer();
             address.KeyDown += async (s,e) => { if(e.KeyCode==Keys.Enter) { e.SuppressKeyPress=true; await OpenServer(); } };
             Shown += async (s,e) => {
@@ -243,6 +244,7 @@ namespace LabCompute.Desktop {
         }
         void ShowConnection(string message) {
             if(closing)return;
+            HideQuickPower();
             CancelAi();view.Visible=false; connect.Visible=true; note.Text=message;RefreshWake();
             if(address.ReadOnly) enter.Focus(); else {address.Focus();address.SelectAll();}
         }
@@ -273,7 +275,7 @@ namespace LabCompute.Desktop {
             core.PermissionRequested += (s,e) => { e.State=CoreWebView2PermissionState.Deny; };
         }
         async Task OpenServer() {
-            if(connecting || updating) return;
+            if(connecting || updating || quickRequest!=null) return;
             Uri candidate=null;
             if(sshProfilePath==null && !Program.AcceptAddress(address.Text.Trim(),out candidate)) { note.Text="请输入 HTTPS 服务根地址，本机也支持 http://127.0.0.1:端口/。";return; }
             connecting=true; enter.Enabled=false;
@@ -306,6 +308,7 @@ namespace LabCompute.Desktop {
                     await view.EnsureCoreWebView2Async(env); Configure(view.CoreWebView2);
                     view.CoreWebView2.Settings.IsWebMessageEnabled=true;
                     view.CoreWebView2.WebMessageReceived+=AiMessage;
+                    view.CoreWebView2.SourceChanged+=(s,e)=>{if(!IsPowerPage(server))HideQuickPower();};
                     view.CoreWebView2.NavigationStarting += (s,e) => {
                         CancelAi();
                         Uri dest=SafeDestination(e.Uri);

@@ -211,6 +211,7 @@ window.addEventListener('beforeunload',e=>{if(dirty()){e.preventDefault();e.retu
 window.addEventListener('lab-session-ended',()=>{
   if(!user)return;sessionEnded=true;
   if(dirty()){
+    if(navigator.userAgent.includes('LabComputePower/1'))window.chrome?.webview?.postMessage({type:'power-signout'});
     const el=document.querySelector('[data-editor-error]');if(el){el.textContent=t('登录已过期。请先复制未保存的内容，再重新登录。','Your session expired. Copy unsaved edits before signing in again.');el.focus()}
     return;
   }

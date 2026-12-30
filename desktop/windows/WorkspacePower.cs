@@ -14,6 +14,10 @@ namespace LabCompute.Desktop {
             public string CertificateSha256 {get;set;}
             public string Owner {get;set;}
             public bool Enabled {get;set;}
+            public bool QuickPower {get;set;}
+            internal string VaultKey(string path){
+                return ChassisVault.Key(path,Owner,Address,CertificateSha256);
+            }
         }
         string PowerPath(Uri origin) {
             if(settingsRoot==null)return null;
@@ -35,64 +39,96 @@ namespace LabCompute.Desktop {
             var p=ReadPower(path);
             bool bound=p!=null && p.Enabled && !String.IsNullOrWhiteSpace(p.Address);
             wake.Visible=bound || (path!=null && path==verifiedOwnerPath);
-            wake.Text=bound?"远程开机…":"远程开机 · 未配置";
+            wake.Text=bound?(p.QuickPower?"一键开机":"远程开机…"):"远程开机 · 未配置";
         }
         void SetPowerAccess(string path,string owner){
             verifiedOwnerPath=owner!=null?path:null;
-            var p=ReadPower(path);if(p==null){RefreshWake();return;}
+            var p=ReadPower(path);if(p==null){HideQuickPower();RefreshWake();return;}
             bool enabled=owner!=null && p.Owner==owner;
+            if(!enabled || !p.QuickPower)HideQuickPower();
             if(p.Enabled!=enabled){p.Enabled=enabled;NetworkOptions.Save(path,p);}
             RefreshWake();
         }
         int powerEpoch;
+        async Task<string> PowerOwner(Uri origin,string path,int epoch){
+            if(path==null || closing || epoch!=powerEpoch || origin!=server || !view.Visible)return null;
+            string owner=null;
+            try{owner=await Account(origin,true);}
+            finally{
+                if(!closing && epoch==powerEpoch && origin==server && view.Visible && path==PowerPath(origin))
+                    SetPowerAccess(path,owner);
+            }
+            return owner;
+        }
         async Task SyncPowerAccess(Uri origin){
             int epoch=++powerEpoch;
             string path=PowerPath(origin);
             verifiedOwnerPath=null;
-            string owner=await Account(origin,true);
-            if(epoch==powerEpoch && origin==server && view.Visible)SetPowerAccess(path,owner);
+            await PowerOwner(origin,path,epoch);
         }
         // Readiness only. The web page never receives the BMC address or credentials.
         async Task ChassisMessage(Uri origin,string type,string id,Action<object> reply){
             string path=PowerPath(origin);
             int epoch=powerEpoch;
-            var owner=await Account(origin,true);
+            var owner=await PowerOwner(origin,path,epoch);
             if(path==null || owner==null || epoch!=powerEpoch || origin!=server || !view.Visible || path!=PowerPath(origin)){
                 reply(new{type="power-result",id=id,error="session"});return;
             }
             var profile=ReadPower(path);
             bool bound=profile!=null && profile.Owner==owner && !String.IsNullOrWhiteSpace(profile.Address);
             if(type=="power-setup" || (type=="power-open" && !bound)){
+                if(quickRequest!=null){reply(new{type="power-result",id=id,configured=bound,quick=bound && profile.QuickPower});return;}
                 await ConfigureChassis(origin);
                 if(epoch!=powerEpoch || origin!=server || !view.Visible || path!=PowerPath(origin))return;
                 profile=ReadPower(path);
                 bound=profile!=null && profile.Owner==owner && !String.IsNullOrWhiteSpace(profile.Address);
-            }else if(type=="power-open" && !configuringChassis){
+            }else if(type=="power-open" && !profile.QuickPower && !configuringChassis){
                 configuringChassis=true;
                 try{using(var dialog=new ChassisPowerDialog(profile.Address,false,profile.CertificateSha256))dialog.ShowDialog(this);}
                 finally{configuringChassis=false;}
             }
-            if(epoch==powerEpoch)reply(new{type="power-result",id=id,configured=bound});
+            if(epoch==powerEpoch && origin==server && view.Visible && path==PowerPath(origin)){
+                bool quick=bound && profile.Enabled && profile.QuickPower && IsPowerPage(origin);
+                if(quick)ShowQuickPower(profile,path);else HideQuickPower();
+                reply(new{type="power-result",id=id,configured=bound,quick=quick});
+            }
         }
         async Task ConfigureChassis(Uri origin){
-            if(configuringChassis)return;
+            if(configuringChassis || quickRequest!=null)return;
             configuringChassis=true;
             try{
-                string path=PowerPath(origin),owner=await Account(origin,true);
-                if(owner==null || server!=origin || !view.Visible)return;
+                int epoch=powerEpoch;
+                string path=PowerPath(origin),owner=await PowerOwner(origin,path,epoch);
+                if(path==null || owner==null || server!=origin || !view.Visible || epoch!=powerEpoch || path!=PowerPath(origin))return;
                 var profile=ReadPower(path);
                 if(profile!=null && profile.Owner!=owner)profile=null;
                 using(var dialog=new ChassisPowerDialog(profile==null?"":profile.Address,true,
                                                        profile==null?null:profile.CertificateSha256)){
-                    if(dialog.ShowDialog(this)!=DialogResult.OK)return;
-                    if(await Account(origin,true)!=owner || server!=origin || !view.Visible || PowerPath(origin)!=path)return;
-                    NetworkOptions.Save(path,new ChassisProfile{Address=dialog.Address,Owner=owner,Enabled=true,
-                                                              CertificateSha256=dialog.CertificateSha256});
-                    RefreshWake();MessageBox.Show(this,"此电脑的连接页已启用“远程开机”。","远程开机");
+                    bool hadQuick=profile!=null && profile.QuickPower;
+                    if(hadQuick)dialog.ShowRemembered();
+                    var result=dialog.ShowDialog(this);
+                    if(result!=DialogResult.OK && !(hadQuick && result==DialogResult.No))return;
+                    if(await PowerOwner(origin,path,epoch)!=owner || epoch!=powerEpoch || server!=origin || !view.Visible || PowerPath(origin)!=path)return;
+                    string oldKey=hadQuick?profile.VaultKey(path):null;
+                    var next=result==DialogResult.No?profile:new ChassisProfile{
+                        Address=dialog.Address,Owner=owner,Enabled=true,CertificateSha256=dialog.CertificateSha256};
+                    var login=dialog.SavedLogin;
+                    next.QuickPower=login!=null;
+                    string newKey=next.QuickPower?next.VaultKey(path):null;
+                    if(newKey!=null)ChassisVault.Save(newKey,login.UserName,login.Password);
+                    try{NetworkOptions.Save(path,next);}
+                    catch{
+                        if(newKey!=null && newKey!=oldKey)ChassisVault.Remove(newKey);
+                        throw;
+                    }
+                    RefreshWake();
+                    if(oldKey!=null && oldKey!=newKey)ChassisVault.Remove(oldKey);
                 }
+            }catch(InvalidDataException ex){
+                if(!closing)MessageBox.Show(this,ex.Message,"BMC 设置");
             }finally{configuringChassis=false;}
         }
-        void OpenChassis(){
+        async void OpenChassis(){
             var p=ReadPower(PowerPath(null));
             if(view.Visible)return;
             if(p==null||!p.Enabled||String.IsNullOrWhiteSpace(p.Address)){
@@ -100,6 +136,7 @@ namespace LabCompute.Desktop {
                     MessageBox.Show(this,"此电脑尚未绑定机箱。请在服务器在线时用群主登录，打开“服务器管理 → 电源 → 配置 BMC”。","远程开机");
                 return;
             }
+            if(p.QuickPower){await RunQuickPower(true,true);return;}
             using(var dialog=new ChassisPowerDialog(p.Address,false,p.CertificateSha256))dialog.ShowDialog(this);
         }
     }

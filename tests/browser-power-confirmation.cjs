@@ -60,7 +60,7 @@ withPortalBrowser(async(browser,base)=>{
     bridge.postMessage=m=>{
       window.powerEvents.push(m.type);
       if(['power-setup','power-open','power-read'].includes(m.type))
-        setTimeout(()=>bridge.dispatchEvent(new MessageEvent('message',{data:{id:m.id,type:'power-result',configured:m.type!=='power-read'}})),10);
+        setTimeout(()=>bridge.dispatchEvent(new MessageEvent('message',{data:{id:m.id,type:'power-result',configured:m.type!=='power-read',quick:window.quick===true}})),10);
     };
   });
   await page.reload();
@@ -71,8 +71,13 @@ withPortalBrowser(async(browser,base)=>{
   assert.equal(await page.evaluate(()=>window.powerEvents.includes('power-open')),false);
   await page.locator('[data-wake-open]').click();
   await page.waitForFunction(()=>window.powerEvents.includes('power-open'));
+  await page.evaluate(()=>{window.quick=true});
   await page.locator('[data-action=ops-wake-setup]').click();
   assert.ok(await page.evaluate(()=>window.powerEvents.includes('power-setup')));
+  await page.locator('[data-wake-state]').filter({hasText:'窗口底部的一键开关机'}).waitFor();
+  assert.equal(await page.locator('[data-wake-open]').isVisible(),false);
+  assert.equal(await page.locator('[data-operation=poweroff]').textContent(),'通过系统关机…');
+  assert.equal(await page.evaluate(()=>window.powerEvents.some(s=>/power-(start|shutdown|quick|off)/.test(s))),false);
   role='admin';await page.reload();
   await page.locator('[data-power-outcome]').waitFor();
   assert.equal(await page.locator('[data-wake-open],[data-operation=poweroff],[data-operation=reboot]').count(),0);

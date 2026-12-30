@@ -142,7 +142,10 @@ namespace LabCompute.Desktop {
             catch(Exception ex){
                 if(type!=null&&type.StartsWith("ai-form-",StringComparison.Ordinal))reply(new{type="ai-form-result",id=id,error="local"});
                 if(type=="network-read"||type=="network-save")reply(new{type="network-result",id=id,error="io"});
-                if(type=="power-setup" && !closing)MessageBox.Show(this,"远程开机配置失败，请核对工作区连接和本机设置目录权限。","远程开机");
+                if(type=="power-setup" || type=="power-open" || type=="power-read"){
+                    reply(new{type="power-result",id=id,error="local"});
+                    if(type=="power-setup" && !closing)MessageBox.Show(this,"远程开机配置失败，请核对工作区连接和本机设置目录权限。","远程开机");
+                }
                 if(type=="notebook-forward")reply(new{type="notebook-port",id=id,port=0,error=ex is System.IO.IOException?ex.Message:"项目转发未建立。请检查服务器版本、项目会话和端口是否被占用。"});
                 // Never send exception details from JSON parsers or network libraries into the page.
                 if(type=="ai-complete")reply(new{type="ai-result",id=id,text="",error=Completion.IsTlsFailure(ex)?"TLS":

@@ -85,11 +85,16 @@ export function mountChassis(shell,signal){
   if(!setup){start.onclick=guide;return}
   const bridge=window.chrome.webview;
   let pending,timeout,configured=false;
-  function finish(state){
+  const systemOff=root.querySelector('[data-operation=poweroff]');
+  const originalOffLabel=systemOff?.textContent;
+  function finish(state,quick=false){
     clearTimeout(timeout);pending=null;
     setup.disabled=start.disabled=false;
     configured=state===true;
-    status.textContent=configured?t('已绑定 BMC。主机离线后，在这台电脑的连接页选择「远程开机」。','BMC paired. When offline, use Remote startup on this PC’s connection screen.'):
+    start.hidden=quick;
+    if(systemOff)systemOff.textContent=quick?t('通过系统关机…','Shut down via OS…'):originalOffLabel;
+    status.textContent=quick?t('已绑定 BMC。使用窗口底部的一键开关机，离线时可在连接页一键开机。','BMC paired. Use the power controls at the bottom of this window or start from the connection screen when offline.'):
+      configured?t('已绑定 BMC。在「配置 BMC」中可为此电脑启用一键开关机。','BMC paired. Enable one-click power on this PC in Configure BMC.'):
       state===false?t('尚未配置 BMC。先绑定管理口，主机关机后即可从桌面连接页开机。','BMC not configured. Pair the controller first to start the host from the connection screen.'):
       t('无法确认本机 BMC 配置。请检查桌面端版本和群主登录状态。','Cannot verify local BMC settings. Check your desktop version and owner session.');
   }
@@ -97,10 +102,10 @@ export function mountChassis(shell,signal){
     const id='chassis-'+(++sequence);pending=id;
     if(type!=='power-read')setup.disabled=start.disabled=true;
     clearTimeout(timeout);
-    timeout=setTimeout(()=>finish(null),type==='power-read'?6500:120000);
+    if(type==='power-read')timeout=setTimeout(()=>finish(null),6500);
     try{bridge.postMessage({type,id})}catch{finish(null)}
   }
-  const receive=({data})=>{if(data?.type==='power-result'&&data.id===pending&&root.isConnected)finish(data.configured)};
+  const receive=({data})=>{if(data?.type==='power-result'&&data.id===pending&&root.isConnected)finish(data.configured,data.configured===true&&data.quick===true)};
   bridge.addEventListener('message',receive);
   signal.addEventListener('abort',()=>{clearTimeout(timeout);bridge.removeEventListener('message',receive)},{once:true});
   setup.onclick=e=>{e.stopPropagation();request('power-setup')};

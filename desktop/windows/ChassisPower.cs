@@ -21,7 +21,7 @@ namespace LabCompute.Desktop {
         readonly JavaScriptSerializer json = new JavaScriptSerializer();
         internal sealed class Reading {
             public Uri SystemUri, Reset;
-            public bool CanStart;
+            public bool CanStart, CanShutdown;
             public string Name, State;
         }
         // A missing pin is the original Windows trust policy. Never silently treat a
@@ -150,24 +150,44 @@ namespace LabCompute.Desktop {
             var info=await Get(system,token);
             var reading=new Reading { SystemUri=system, Name=Field(info,"Name") as string ?? system.AbsolutePath,
                                       State=Field(info,"PowerState") as string ?? "Unknown" };
-            var reset=Field(Field(info,"Actions"),"#ComputerSystem.Reset");
+            var reset=Field(Field(info,"Actions"),"#ComputerSystem.Reset") as IDictionary<string,object>;
             string target=Field(reset,"target") as string;
-            var values=Field(reset,"ResetType@Redfish.AllowableValues") as object[];
+            const string allowable="ResetType@Redfish.AllowableValues";
+            var values=Field(reset,allowable) as object[];
             if(target!=null) {
                 var url=Link(target);
                 if(url.AbsolutePath != system.AbsolutePath.TrimEnd('/')+"/Actions/ComputerSystem.Reset")
                     throw new InvalidDataException("控制器的电源操作地址与所选机箱不匹配。");
                 reading.Reset=url;
                 reading.CanStart=values==null || values.Contains("On");
+                // Some controllers omit this annotation. A malformed list grants no shutdown capability.
+                reading.CanShutdown=!reset.ContainsKey(allowable) ||
+                    (values!=null && values.All(value=>value is string) && values.Contains("GracefulShutdown"));
             }
             return reading;
         }
-        internal async Task<bool> Start(Uri expected,CancellationToken token) {
+        async Task<Reading> ReadExpected(Uri expected,CancellationToken token){
             var fresh=await Read(token);
-            if(fresh.SystemUri!=expected) throw new InvalidDataException("目标机箱已变更，请重新查询。");
+            token.ThrowIfCancellationRequested();
+            if(expected==null || !expected.IsAbsoluteUri ||
+               fresh.SystemUri.AbsoluteUri.TrimEnd('/')!=SystemLink(expected.AbsoluteUri).AbsoluteUri.TrimEnd('/'))
+                throw new InvalidDataException("目标机箱已变更，请重新查询。");
+            return fresh;
+        }
+        internal async Task<bool> Start(Uri expected,CancellationToken token) {
+            var fresh=await ReadExpected(expected,token);
             if(fresh.State=="On")return false;
             if(fresh.State!="Off" || !fresh.CanStart)throw new InvalidDataException("当前机箱状态或控制器能力不允许开机，请重新查询。");
             using(var body=new StringContent("{\"ResetType\":\"On\"}",Encoding.UTF8,"application/json"))
+            using(var response=await client.PostAsync(fresh.Reset,body,token))Ensure(response);
+            return true;
+        }
+        internal async Task<bool> Shutdown(Uri expected,CancellationToken token) {
+            var fresh=await ReadExpected(expected,token);
+            if(fresh.State=="Off")return false;
+            if(fresh.State!="On" || !fresh.CanShutdown)
+                throw new InvalidDataException("当前机箱状态或控制器能力不允许正常关机，请重新查询。");
+            using(var body=new StringContent("{\"ResetType\":\"GracefulShutdown\"}",Encoding.UTF8,"application/json"))
             using(var response=await client.PostAsync(fresh.Reset,body,token))Ensure(response);
             return true;
         }
