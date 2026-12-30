@@ -1,43 +1,20 @@
 using System;
-using System.Drawing;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows.Forms;
 
 namespace LabCompute.Desktop {
     sealed partial class Workspace {
-        // Only native button clicks can start a request. A WebView message can
-        // show or hide this strip, never pass a command, target or credential.
-        readonly TableLayoutPanel quickBar=new TableLayoutPanel{Visible=false,Dock=DockStyle.Bottom,
-            ColumnCount=4,RowCount=1,AutoSize=true,BackColor=Color.FromArgb(18,43,57),Padding=new Padding(18,8,16,8)};
-        readonly Label quickStatus=new Label{ForeColor=Color.White,AutoSize=true,Anchor=AnchorStyles.Left,
-            TextAlign=ContentAlignment.MiddleLeft};
-        readonly Button quickStart=new Button{Text="一键开机"};
-        readonly Button quickStop=new Button{Text="一键关机"};
-        readonly Button quickCancel=new Button{Text="取消关机",Visible=false};
         CancellationTokenSource quickRequest;
-        string quickBinding;
+        string quickBinding,quickPhase,quickProof;
+        int quickLeft,quickGeneration;
 
-        void InitQuickPower(){
-            quickBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            quickBar.Controls.Add(quickStatus,0,0);
-            int column=1;
-            foreach(var button in new[]{quickStart,quickStop,quickCancel}){
-                quickBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-                button.AutoSize=true;button.FlatStyle=FlatStyle.Flat;
-                button.FlatAppearance.BorderSize=0;button.Padding=new Padding(12,4,12,4);
-                button.ForeColor=quickStop==button?Color.White:Color.FromArgb(10,53,48);
-                button.BackColor=quickStop==button?Color.FromArgb(180,57,48):
-                    button==quickCancel?Color.White:Color.FromArgb(142,233,203);
-                button.Cursor=Cursors.Hand;
-                quickBar.Controls.Add(button,column++,0);
-            }
-            quickStart.Click+=async(s,e)=>await RunQuickPower(true,false);
-            quickStop.Click+=async(s,e)=>await RunQuickPower(false,false);
-            quickCancel.Click+=(s,e)=>{if(quickRequest!=null)quickRequest.Cancel();};
-            Controls.Add(quickBar);
-            FormClosed+=(s,e)=>HideQuickPower();
+        // The proof stays in the document-created listener's closure. Page scripts
+        // can read progress, but a plain web message is not a power gesture.
+        string QuickPowerScript(){
+            quickProof=Guid.NewGuid().ToString("N");
+            using(var reader=new StreamReader(typeof(Workspace).Assembly.GetManifestResourceStream("PowerGesture.js")))
+                return reader.ReadToEnd()+"('"+quickProof+"');";
         }
         bool IsPowerPage(Uri origin){
             Uri here;
@@ -48,51 +25,65 @@ namespace LabCompute.Desktop {
         }
         void HideQuickPower(){
             quickBinding=null;
+            quickPhase=null;quickLeft=0;
+            quickGeneration++;
             if(quickRequest!=null)quickRequest.Cancel();
-            quickBar.Visible=false;
         }
         void ShowQuickPower(ChassisProfile p,string path){
             string key=p.VaultKey(path);
-            if(quickBinding==key && quickBar.Visible)return;
+            if(quickBinding==key)return;
             HideQuickPower();
             quickBinding=key;
-            quickStatus.Text="BMC   ·   "+new Uri(p.Address).Authority+"    正常关机前有 5 秒可取消";
-            quickBar.SendToBack();
-            quickBar.Visible=true;
+        }
+        async Task QuickPowerGesture(string proof,string action){
+            if(String.IsNullOrEmpty(quickProof) || proof!=quickProof || quickBinding==null || !IsPowerPage(server))return;
+            if(action=="cancel"){
+                if(quickRequest!=null && quickPhase=="countdown")quickRequest.Cancel();
+                return;
+            }
+            if(action=="start" || action=="shutdown")await RunQuickPower(action=="start",false);
+        }
+        void QuickProgress(string phase,int left=0){
+            if(!IsPowerPage(server))return;
+            quickPhase=phase;
+            quickLeft=left;
+            view.CoreWebView2.PostWebMessageAsJson(codec.Serialize(new{type="power-progress",phase=phase,left=left}));
         }
         async Task RunQuickPower(bool start,bool offline){
             if(quickRequest!=null || configuringChassis || closing || updating || connecting)return;
             var origin=offline?null:server;
-            if(offline?(!start || view.Visible || !connect.Visible):(!quickBar.Visible || !IsPowerPage(origin)))return;
-            int epoch=powerEpoch;
+            if(offline?(!start || view.Visible || !connect.Visible):(quickBinding==null || !IsPowerPage(origin)))return;
+            int epoch=powerEpoch,generation=quickGeneration;
             string path=PowerPath(origin);
             var p=ReadPower(path);
-            if(p==null || !p.Enabled || !p.QuickPower)return;
+            if(p==null || !p.Enabled || !p.QuickPower){
+                if(!offline)QuickProgress("invalid");
+                return;
+            }
             var pending=new CancellationTokenSource();
             quickRequest=pending;
             var token=pending.Token;
-            var status=offline?note:quickStatus;
-            quickStart.Enabled=quickStop.Enabled=wake.Enabled=false;
+            wake.Enabled=false;
             if(offline)connect.Enabled=false;
             bool dispatching=false;
             try{
                 string key=p.VaultKey(path);
-                if(!offline && key!=quickBinding)return;
+                if(!offline && key!=quickBinding){QuickProgress("invalid");return;}
                 var credential=ChassisVault.Read(key);
                 if(credential==null){
-                    status.Text="此电脑没有保存 BMC 登录信息，请重新配置 BMC。";
-                    if(offline)using(var dialog=new ChassisPowerDialog(p.Address,false,p.CertificateSha256))dialog.ShowDialog(this);
+                    if(!offline){QuickProgress("missing");return;}
+                    note.Text="此电脑没有保存 BMC 登录信息，请重新配置 BMC。";
+                    using(var dialog=new ChassisPowerDialog(p.Address,false,p.CertificateSha256))dialog.ShowDialog(this);
                     return;
                 }
                 if(!start){
-                    quickCancel.Visible=true;
                     for(int left=5;left>0;left--){
-                        status.Text=left+" 秒后正常关机，所有任务和连接将中断";
+                        QuickProgress("countdown",left);
                         await Task.Delay(1000,token);
                     }
                 }
-                quickCancel.Visible=false;
-                status.Text="正在核对机箱状态…";
+                if(offline)note.Text="正在核对机箱状态…";
+                else QuickProgress("checking");
                 // Recheck the current owner after the cancellation window. Offline
                 // access is limited to starting the previously enabled chassis.
                 if(!offline && await PowerOwner(origin,path,epoch)!=p.Owner)
@@ -104,22 +95,28 @@ namespace LabCompute.Desktop {
                    (offline?view.Visible || !connect.Visible:!IsPowerPage(origin) || quickBinding!=key))
                     throw new InvalidDataException("工作区或绑定已变更，操作已取消。");
                 using(var bmc=new ChassisPower(p.Address,credential.UserName,credential.Password,null,p.CertificateSha256)){
-                    dispatching=true;
+                    if(!offline)QuickProgress(start?"starting":"stopping");
                     var target=new Uri(p.Address);
+                    dispatching=true;
                     bool sent=start?await bmc.Start(target,token):await bmc.Shutdown(target,token);
-                    if(!closing)status.Text=sent?(start?"机箱已受理开机请求，系统启动后即可连接。":"机箱已受理正常关机请求，等待系统退出。"):
-                        (start?"机箱已开机，无需重复操作。":"机箱已关机，无需重复操作。");
+                    if(closing)return;
+                    if(offline)note.Text=sent?"机箱已受理开机请求，系统启动后即可连接。":"机箱已开机，无需重复操作。";
+                    else if(origin==server && epoch==powerEpoch && generation==quickGeneration && quickBinding==key)
+                        QuickProgress(sent?(start?"started":"stopped"):(start?"already-on":"already-off"));
                 }
             }catch(Exception ex){
-                if(!closing)status.Text=ex is InvalidDataException?ex.Message:
-                    !dispatching && token.IsCancellationRequested?"已取消，未发送电源请求。":
+                if(closing)return;
+                if(offline)note.Text=ex is InvalidDataException?ex.Message:
                     dispatching?"未收到机箱回执。请核对网络、证书及机箱状态，未自动重试。":"无法确认权限或读取本机配置，未发送请求。";
+                else if(origin==server && epoch==powerEpoch && (generation==quickGeneration || quickBinding==null))
+                    QuickProgress(ex is InvalidDataException?(dispatching?"rejected":"invalid"):
+                        dispatching?"no-reply":token.IsCancellationRequested?"cancelled":"failed");
             }finally{
+                quickPhase=null;quickLeft=0;
                 quickRequest=null;pending.Dispose();
                 if(!closing){
                     if(offline)connect.Enabled=true;
-                    quickCancel.Visible=false;
-                    quickStart.Enabled=quickStop.Enabled=wake.Enabled=true;
+                    wake.Enabled=true;
                 }
             }
         }

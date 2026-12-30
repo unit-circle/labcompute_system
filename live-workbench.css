@@ -143,7 +143,20 @@
 .chassis-controls :is(.wake-line,.host-switch)>div:not(.wake-symbol,.actions){flex:1 1 300px;min-width:0}
 .chassis-controls h3{font:600 17px/1.45 var(--font);overflow-wrap:anywhere}
 .chassis-controls p,[data-power-outcome]{font:500 14px/1.6 var(--font);color:var(--soft);margin-top:5px}
-.chassis-controls .actions{margin-left:auto}
+.chassis-controls .actions{margin-left:auto;flex-wrap:wrap}
+.power-stop:not([hidden]){display:inline-flex;position:relative;align-items:stretch}
+.power-stop>button{flex:auto;font-variant-numeric:tabular-nums}
+.stage .power-stop:has(details:not([hidden]))>button.btn{border-radius:8px 0 0 8px}
+.stage .power-stop>button.btn[data-quick-power=shutdown],.power-stop summary{
+  color:var(--error);border:1px solid color-mix(in srgb,var(--error) 35%,var(--line));background:var(--panel)
+}
+.power-stop summary{display:grid;place-items:center;list-style:none;cursor:pointer;width:29px;height:100%;border-radius:0 8px 8px 0;border-left:none}
+.power-stop summary::after{content:'';width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.power-stop details[open] summary::after{transform:translateY(2px) rotate(225deg)}
+.stage .power-stop>button.btn[data-quick-power=shutdown]:enabled:hover,.power-stop summary:hover{
+  color:var(--error);background:color-mix(in srgb,var(--error) 9%,var(--panel));border-color:var(--error)
+}
+.power-stop details>button{position:absolute;bottom:calc(100% + 6px);right:0;white-space:nowrap;box-shadow:0 4px 16px #10263720;z-index:2}
 .chassis-controls .power-receipt,[data-power-outcome]:not(:empty){padding:12px 22px;background:var(--raised);border-top:1px solid var(--line)}
 [data-power-outcome]:empty{display:none}
 .supply-table dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(345px,100%),1fr));gap:0 28px}

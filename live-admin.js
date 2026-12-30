@@ -478,10 +478,12 @@ export async function opsView({signal,user,route}){
   const receipt=lastPower?'<p class="power-receipt">'+esc(localTime(lastPower.created))+' · '+(lastPower.action.includes('.poweroff.')?t('关机','Shutdown'):t('重启','Reboot'))+' · '+powerReceipts[lastPower.action.split('.').at(-1)]+'</p>':'';
   const powerButton=(operation,label)=>btn('ops-power',label,node.hostname,false,'data-operation="'+operation+'" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'));
   const owner=user.role==='owner',desktop=Boolean(window.chrome?.webview&&navigator.userAgent.includes('LabComputePower/1'));
+  const quickOff=desktop?'<div class="power-stop" hidden><button type="button" class="btn" data-quick-power="shutdown">'+t('一键关机','One-click shutdown')+'</button>'+
+    '<details><summary aria-label="'+t('其他关机方式','Other shutdown options')+'"></summary></details></div>':'';
   const commands=owner?'<section class="chassis-controls" data-chassis><div class="wake-line"><div class="wake-symbol">'+pageIcon('power')+'</div><div><h2>'+esc(node.hostname||t('主机','Host'))+'</h2><p data-wake-state role="status">'+
     (desktop?t('正在检查本机的 BMC 配置…','Checking local BMC settings…'):t('请在 Windows 桌面端绑定 BMC。','Pair a BMC in the Windows app.'))+'</p></div><div class="actions">'+
-    (desktop?btn('ops-wake-setup',t('配置 BMC','Configure BMC')):'')+'<button class="btn primary" type="button" data-wake-open>'+pageIcon('power')+t('远程开机','Start remotely')+'</button></div></div>'+
-    '<div class="host-switch"><div><a href="#resources"><span data-power-load></span> '+pageIcon('arrow')+'</a><p>'+(cap.power===true?t('重启或关机会中断所有任务和远程连接。','Restarting or shutting down interrupts all jobs and remote connections.'):t('主机尚未启用关机和重启授权。','Host shutdown and restart are not enabled.'))+'</p></div><div class="actions">'+powerButton('reboot',t('重启服务器','Reboot host'))+powerButton('poweroff',t('关闭服务器','Shut down server'))+'</div></div>'+receipt+'</section>':'';
+    (desktop?btn('ops-wake-setup',t('配置 BMC','Configure BMC')):'')+'<button class="btn primary" type="button" data-wake-open>'+pageIcon('power')+'<span>'+t('远程开机','Start remotely')+'</span></button></div></div>'+
+    '<div class="host-switch"><div><a href="#resources"><span data-power-load></span> '+pageIcon('arrow')+'</a><p data-power-hint role="status">'+(cap.power===true?t('重启或关机会中断所有任务和远程连接。','Restarting or shutting down interrupts all jobs and remote connections.'):t('主机尚未启用关机和重启授权。','Host shutdown and restart are not enabled.'))+'</p></div><div class="actions">'+powerButton('reboot',t('重启服务器','Reboot host'))+quickOff+powerButton('poweroff',t('关闭服务器','Shut down server'))+'</div></div>'+receipt+'</section>':'';
   const sensors=power.supplies??[];
   const sensorLabel=powerReasons[power.status]??(power.status==='ready'?t('已采样','Sampled'):t('未知','Unknown'));
   const raw='<details class="sensor-list" '+(!sensors.length||power.status!=='ready'?'open':'')+'><summary>'+

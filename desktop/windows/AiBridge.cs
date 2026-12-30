@@ -51,6 +51,11 @@ namespace LabCompute.Desktop {
                 if(type=="power-read" || type=="power-open" || type=="power-setup"){
                     await ChassisMessage(origin,type,id,reply);return;
                 }
+                if(type=="power-gesture"){
+                    if(sender==view.CoreWebView2)
+                        await QuickPowerGesture(Completion.Field(msg,"proof") as string,Completion.Field(msg,"action") as string);
+                    return;
+                }
                 if(type=="power-session"){await SyncPowerAccess(origin);return;}
                 if(type=="power-signout"){CancelAi();powerEpoch++;SetPowerAccess(PowerPath(origin),null);return;}
                 if(type=="project-link-close"){

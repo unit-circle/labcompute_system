@@ -8,6 +8,6 @@ using System.Reflection;
 namespace LabCompute.Desktop {
     static class AppVersion {
         // Must match the stable GitHub release tag (without its leading v).
-        public const string Number = "0.1.17";
+        public const string Number = "0.1.18";
     }
 }

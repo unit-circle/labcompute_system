@@ -1,15 +1,17 @@
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const {withPortalBrowser,newPassword} = require('./browser-smoke.cjs');
 
 withPortalBrowser(async(browser,base)=>{
   const page = await browser.newPage();
   const host = 'fixture-node', password = newPassword();
-  let needsPassword = true, deny = true, role='owner';
+  let needsPassword = true, deny = true, role='owner',allowSystem=true;
   const submissions = [];
   await page.route('**/api/compute',r=>r.fulfill({json:{workloads:[{kind:'job'},{kind:'jupyter'}],sampled_at:1700000000}}));
   await page.route('**/api/auth/me',route=>route.fulfill({json:{user:{id:'fixture',label:'Fixture',role}}}));
   await page.route('**/api/ops/performance',route=>route.fulfill({json:{devices:[]}}));
-  await page.route('**/api/ops',route=>route.fulfill({json:{node:{hostname:host},capabilities:{power:true,power_password:needsPassword}}}));
+  await page.route('**/api/ops',route=>route.fulfill({json:{node:{hostname:host},capabilities:{power:allowSystem,power_password:needsPassword}}}));
   await page.route('**/api/ops/power/*',route=>{
     submissions.push({action:new URL(route.request().url()).pathname.split('/').pop(),body:route.request().postDataJSON()});
     return deny?route.fulfill({status:403,json:{detail:'Power confirmation failed. Verify the owner confirmation password or contact the host operator.'}}):route.fulfill({json:{ok:true}});
@@ -53,16 +55,25 @@ withPortalBrowser(async(browser,base)=>{
   await dialog.waitFor({state:'hidden'});
   await page.locator('[data-power-outcome]').filter({hasText:'未收到服务器回执'}).waitFor();
   assert.equal(await page.locator('[data-action=ops-wake-setup]').count(),0);
-  await page.addInitScript(()=>{
+  const gesture = fs.readFileSync(path.resolve(__dirname,'../desktop/windows/PowerGesture.js'),'utf8');
+  await page.addInitScript({content:`(() => {
     Object.defineProperty(navigator,'userAgent',{value:navigator.userAgent+' LabComputeDesktop/1.0 LabComputePower/1'});
     window.powerEvents=[];
+    window.gestures=[];
     const bridge=window.chrome.webview=new EventTarget();
+    const reply=data=>bridge.dispatchEvent(new MessageEvent('message',{data}));
     bridge.postMessage=m=>{
       window.powerEvents.push(m.type);
       if(['power-setup','power-open','power-read'].includes(m.type))
-        setTimeout(()=>bridge.dispatchEvent(new MessageEvent('message',{data:{id:m.id,type:'power-result',configured:m.type!=='power-read',quick:window.quick===true}})),10);
+        setTimeout(()=>reply({id:m.id,type:'power-result',configured:m.type!=='power-read',quick:window.quick===true}),10);
+      if(m.type==='power-gesture'&&m.proof==='fixture'){
+        window.gestures.push(m.action);
+        const phase={start:'already-on',shutdown:'countdown',cancel:'cancelled'}[m.action];
+        setTimeout(()=>reply({type:'power-progress',phase,left:5}),10);
+      }
     };
-  });
+  })();
+  ${gesture}('fixture');`});
   await page.reload();
   await page.locator('[data-wake-state]').filter({hasText:'尚未配置'}).waitFor();
   await page.locator('[data-power-load]').filter({hasText:'训练任务 1 · Jupyter 1'}).waitFor();
@@ -74,10 +85,58 @@ withPortalBrowser(async(browser,base)=>{
   await page.evaluate(()=>{window.quick=true});
   await page.locator('[data-action=ops-wake-setup]').click();
   assert.ok(await page.evaluate(()=>window.powerEvents.includes('power-setup')));
-  await page.locator('[data-wake-state]').filter({hasText:'窗口底部的一键开关机'}).waitFor();
-  assert.equal(await page.locator('[data-wake-open]').isVisible(),false);
-  assert.equal(await page.locator('[data-operation=poweroff]').textContent(),'通过系统关机…');
+  const start=page.locator('.wake-line .actions [data-wake-open][data-quick-power=start]');
+  const stop=page.locator('.host-switch .actions [data-quick-power=shutdown]');
+  const cancel=page.locator('.host-switch .actions [data-quick-power=cancel]');
+  const setup=page.locator('[data-action=ops-wake-setup]'),reboot=page.locator('[data-operation=reboot]');
+  const systemOff=page.locator('[data-operation=poweroff]'),hint=page.locator('[data-power-hint]');
+  await start.waitFor();
+  assert.equal(await start.innerText(),'一键开机');
+  assert.equal(await stop.innerText(),'一键关机');
+  assert.equal(await systemOff.isVisible(),false);
+  assert.doesNotMatch(await page.locator('[data-chassis]').innerText(),/底部/);
+  for(const [left,right] of [[setup,start],[reboot,stop]]){
+    const a=await left.boundingBox(),b=await right.boundingBox();
+    assert.ok(a.x+a.width<=b.x&&Math.abs(a.y-b.y)<3);
+  }
+  const beforeQuick=submissions.length;
+  await start.evaluate(button=>button.click());
+  await stop.evaluate(button=>button.dispatchEvent(new MouseEvent('click',{bubbles:true})));
+  assert.deepEqual(await page.evaluate(()=>window.gestures),[]);
+  await start.click();
+  await hint.filter({hasText:'机箱已开机'}).waitFor();
+  const bounds=await page.locator('.power-stop').boundingBox();
+  await stop.click();
+  await cancel.waitFor();
+  assert.match(await hint.innerText(),/5 秒/);
+  assert.deepEqual(await cancel.boundingBox(),bounds);
+  for(const button of [start,reboot,setup])assert.ok(await button.isDisabled());
+  await cancel.click();
+  await hint.filter({hasText:'已取消关机'}).waitFor();
+  await stop.waitFor();
+  assert.deepEqual(await page.evaluate(()=>window.gestures),['start','shutdown','cancel']);
+  assert.equal(submissions.length,beforeQuick);
+  await page.locator('.power-stop summary').click();
+  await systemOff.click();
+  await hostname.waitFor();
+  await page.keyboard.press('Escape');
+  await page.evaluate(()=>{window.quick=false});
+  await setup.click();
+  await systemOff.filter({hasText:'关闭服务器'}).waitFor();
+  assert.equal(await stop.isVisible(),false);
+  assert.equal(await page.locator('[data-wake-open]').innerText(),'远程开机');
   assert.equal(await page.evaluate(()=>window.powerEvents.some(s=>/power-(start|shutdown|quick|off)/.test(s))),false);
+  allowSystem=false;
+  await page.reload();
+  await page.locator('[data-wake-state]').filter({hasText:'尚未配置'}).waitFor();
+  await page.evaluate(()=>{window.quick=true});
+  await setup.click();
+  await start.waitFor();
+  assert.ok(await reboot.isDisabled());
+  assert.ok(await systemOff.isDisabled());
+  assert.equal(await page.locator('.power-stop summary').isVisible(),false);
+  assert.ok(await stop.isEnabled());
+  allowSystem=true;
   role='admin';await page.reload();
   await page.locator('[data-power-outcome]').waitFor();
   assert.equal(await page.locator('[data-wake-open],[data-operation=poweroff],[data-operation=reboot]').count(),0);
@@ -85,5 +144,5 @@ withPortalBrowser(async(browser,base)=>{
   role='member';await page.reload();
   await page.waitForFunction(()=>window.powerEvents.includes('power-session'));
   assert.equal(await page.locator('[data-action=ops-wake-setup]').count(),0);
-  console.log('PASS both power dialogs, validation, broker denial, retry and hostname-only mode (mocked actions).');
+  console.log('PASS original power dialogs, inline trusted gestures, cancel, OS fallback, roles and opt-out (mocked actions).');
 }).catch(error=>{console.error(error);process.exitCode=1});

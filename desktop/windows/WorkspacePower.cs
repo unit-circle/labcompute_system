@@ -77,7 +77,6 @@ namespace LabCompute.Desktop {
             var profile=ReadPower(path);
             bool bound=profile!=null && profile.Owner==owner && !String.IsNullOrWhiteSpace(profile.Address);
             if(type=="power-setup" || (type=="power-open" && !bound)){
-                if(quickRequest!=null){reply(new{type="power-result",id=id,configured=bound,quick=bound && profile.QuickPower});return;}
                 await ConfigureChassis(origin);
                 if(epoch!=powerEpoch || origin!=server || !view.Visible || path!=PowerPath(origin))return;
                 profile=ReadPower(path);
@@ -90,7 +89,7 @@ namespace LabCompute.Desktop {
             if(epoch==powerEpoch && origin==server && view.Visible && path==PowerPath(origin)){
                 bool quick=bound && profile.Enabled && profile.QuickPower && IsPowerPage(origin);
                 if(quick)ShowQuickPower(profile,path);else HideQuickPower();
-                reply(new{type="power-result",id=id,configured=bound,quick=quick});
+                reply(new{type="power-result",id=id,configured=bound,quick=quick,phase=quick?quickPhase:null,left=quick?quickLeft:0});
             }
         }
         async Task ConfigureChassis(Uri origin){

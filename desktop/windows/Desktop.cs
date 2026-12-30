@@ -193,7 +193,6 @@ namespace LabCompute.Desktop {
             Action center = () => stack.Location = new Point(Math.Max(4,(connect.Width-stack.Width)/2), Math.Max(4,(connect.Height-stack.Height)/2));
             stack.SizeChanged += (s,e) => center(); connect.Resize += (s,e) => center();
             Controls.Add(view); Controls.Add(connect);
-            InitQuickPower();
             enter.Click += async (s,e) => await OpenServer();
             address.KeyDown += async (s,e) => { if(e.KeyCode==Keys.Enter) { e.SuppressKeyPress=true; await OpenServer(); } };
             Shown += async (s,e) => {
@@ -221,7 +220,7 @@ namespace LabCompute.Desktop {
                 if(known) {address.Text=previous.AbsoluteUri;await OpenServer();}
                 else ShowConnection("输入 HTTPS 地址，或导入群主提供的 .labconnect 文件。");
             };
-            FormClosed+=(s,e)=>{closing=true;ReleaseLink();if(frontend!=null)frontend.Dispose();if(ssh!=null)ssh.Dispose();};
+            FormClosed+=(s,e)=>{closing=true;HideQuickPower();ReleaseLink();if(frontend!=null)frontend.Dispose();if(ssh!=null)ssh.Dispose();};
         }
         void ConnectionSettings() {
             if(ssh!=null && view.Visible){
@@ -308,11 +307,12 @@ namespace LabCompute.Desktop {
                     await view.EnsureCoreWebView2Async(env); Configure(view.CoreWebView2);
                     view.CoreWebView2.Settings.IsWebMessageEnabled=true;
                     view.CoreWebView2.WebMessageReceived+=AiMessage;
-                    view.CoreWebView2.SourceChanged+=(s,e)=>{if(!IsPowerPage(server))HideQuickPower();};
+                    view.CoreWebView2.SourceChanged+=(s,e)=>{if(e.IsNewDocument || !IsPowerPage(server))HideQuickPower();};
                     view.CoreWebView2.NavigationStarting += (s,e) => {
                         CancelAi();
                         Uri dest=SafeDestination(e.Uri);
                         if(server==null || dest==null || !String.Equals(dest.GetLeftPart(UriPartial.Authority),server.GetLeftPart(UriPartial.Authority),StringComparison.OrdinalIgnoreCase)) e.Cancel=true;
+                        else HideQuickPower();
                     };
                     view.CoreWebView2.NavigationCompleted += (s,e) => {
                         if(!e.IsSuccess) { if(e.WebErrorStatus!=CoreWebView2WebErrorStatus.OperationCanceled) ShowConnection("页面加载失败，请检查服务地址后重连。");return; }
@@ -323,6 +323,7 @@ namespace LabCompute.Desktop {
                         Uri destination=SafeDestination(e.Uri);
                         if(e.IsUserInitiated && destination!=null) OpenTool(destination);
                     };
+                    await view.CoreWebView2.AddScriptToExecuteOnDocumentCreatedAsync(QuickPowerScript());
                 }
                 if(closing) return;
                 if(frontend==null)

@@ -84,31 +84,84 @@ export function mountChassis(shell,signal){
   const guide=()=>modal({name:t('远程开机','Remote startup'),fields:'<p>'+t('请在 Windows 桌面端登录群主账号，打开「服务器管理 → 电源 → 配置 BMC」。绑定后，即使主机关机，也可以在该电脑的连接页点「远程开机」。','In the Windows app, sign in as owner and go to Server management → Power → Configure BMC. Once paired, choose Remote startup on the connection screen even when the host is off.')+'</p>'});
   if(!setup){start.onclick=guide;return}
   const bridge=window.chrome.webview;
-  let pending,timeout,configured=false;
-  const systemOff=root.querySelector('[data-operation=poweroff]');
-  const originalOffLabel=systemOff?.textContent;
-  function finish(state,quick=false){
+  let pending,timeout,configured=false,quick=false;
+  const systemOff=root.querySelector('[data-operation=poweroff]'),reboot=root.querySelector('[data-operation=reboot]');
+  const hint=root.querySelector('[data-power-hint]'),split=root.querySelector('.power-stop');
+  const stop=split.querySelector('button'),menu=split.querySelector('details');
+  const originalOffLabel=systemOff.textContent,originalHint=hint.textContent,allowSystem=!systemOff.disabled;
+  const progressText={
+    checking:t('正在核对机箱状态…','Checking chassis status…'),
+    starting:t('正在请求开机…','Requesting startup…'),
+    stopping:t('正在请求正常关机…','Requesting graceful shutdown…'),
+    cancelled:t('已取消关机，未发送请求。','Shutdown cancelled. No request sent.'),
+    started:t('机箱已受理开机请求，系统启动后即可连接。','Startup accepted. Connect once the OS is ready.'),
+    stopped:t('机箱已受理正常关机请求，等待系统退出。','Graceful shutdown accepted. Waiting for the OS to stop.'),
+    'already-on':t('机箱已开机，无需重复操作。','The chassis is already on.'),
+    'already-off':t('机箱已关机，无需重复操作。','The chassis is already off.'),
+    missing:t('本机没有保存登录信息，请重新配置 BMC。','No saved sign-in on this PC. Configure the BMC again.'),
+    invalid:t('登录或机箱绑定已变更，请刷新后重试。','Session or pairing changed. Refresh before retrying.'),
+    rejected:t('控制器未接受请求，请核对机箱状态和电源权限。','Request rejected. Check chassis status and power permissions.'),
+    failed:t('无法确认权限或读取本机配置，未发送请求。','Cannot verify access or local settings. No request sent.'),
+    'no-reply':t('未收到机箱回执，请核对网络、证书和机箱状态。未自动重试。','No reply. Check connectivity, certificate and chassis state. No automatic retry.')
+  };
+  function progress(phase,left){
+    const countdown=phase==='countdown';
+    const busy=countdown||['checking','starting','stopping'].includes(phase);
+    // Keep the cancel target under the pointer when the menu disappears.
+    if(busy&&!split.style.minWidth){
+      split.style.minWidth=split.getBoundingClientRect().width+'px';
+      hint.style.minHeight=hint.getBoundingClientRect().height+'px';
+    }else if(!busy){
+      split.style.minWidth=hint.style.minHeight='';
+    }
+    start.disabled=setup.disabled=busy;
+    reboot.disabled=systemOff.disabled=!allowSystem||busy;
+    menu.open=false;
+    menu.hidden=!allowSystem||busy;
+    stop.disabled=busy&&!countdown;
+    stop.dataset.quickPower=countdown?'cancel':'shutdown';
+    stop.textContent=countdown?t('取消关机','Cancel shutdown')+' '+left+'s':t('一键关机','One-click shutdown');
+    hint.textContent=countdown?t(left+' 秒后正常关机，将中断任务和远程连接。','Shutting down in '+left+' s. Jobs and connections will stop.'):
+      quick?progressText[phase]||t('重启或关机会中断任务和远程连接。关机前有 5 秒可取消。','Restart and shutdown end all jobs and sessions. You have 5 seconds to cancel shutdown.'):originalHint;
+  }
+  function finish(state,enabled=false,phase,left){
     clearTimeout(timeout);pending=null;
-    setup.disabled=start.disabled=false;
     configured=state===true;
-    start.hidden=quick;
-    if(systemOff)systemOff.textContent=quick?t('通过系统关机…','Shut down via OS…'):originalOffLabel;
-    status.textContent=quick?t('已绑定 BMC。使用窗口底部的一键开关机，离线时可在连接页一键开机。','BMC paired. Use the power controls at the bottom of this window or start from the connection screen when offline.'):
+    quick=configured&&enabled;
+    start.querySelector('span').textContent=quick?t('一键开机','One-click startup'):t('远程开机','Start remotely');
+    split.hidden=!quick;
+    if(quick){
+      start.dataset.quickPower='start';
+      menu.append(systemOff);
+    }else{
+      delete start.dataset.quickPower;
+      split.after(systemOff);
+    }
+    systemOff.textContent=quick?t('通过系统关机…','Shut down via OS…'):originalOffLabel;
+    progress(quick?phase:null,left);
+    status.textContent=quick?t('已绑定 BMC。主机离线时可从连接页一键开机。','BMC paired. Start offline hosts from the connection screen.'):
       configured?t('已绑定 BMC。在「配置 BMC」中可为此电脑启用一键开关机。','BMC paired. Enable one-click power on this PC in Configure BMC.'):
       state===false?t('尚未配置 BMC。先绑定管理口，主机关机后即可从桌面连接页开机。','BMC not configured. Pair the controller first to start the host from the connection screen.'):
       t('无法确认本机 BMC 配置。请检查桌面端版本和群主登录状态。','Cannot verify local BMC settings. Check your desktop version and owner session.');
   }
   function request(type){
     const id='chassis-'+(++sequence);pending=id;
-    if(type!=='power-read')setup.disabled=start.disabled=true;
+    setup.disabled=start.disabled=reboot.disabled=systemOff.disabled=stop.disabled=true;
     clearTimeout(timeout);
     if(type==='power-read')timeout=setTimeout(()=>finish(null),6500);
     try{bridge.postMessage({type,id})}catch{finish(null)}
   }
-  const receive=({data})=>{if(data?.type==='power-result'&&data.id===pending&&root.isConnected)finish(data.configured,data.configured===true&&data.quick===true)};
+  const receive=({data})=>{
+    if(!root.isConnected)return;
+    if(data?.type==='power-result'&&data.id===pending)finish(data.configured,data.quick===true,data.phase,data.left);
+    if(data?.type==='power-progress'&&quick)progress(data.phase,data.left);
+  };
+  document.addEventListener('click',e=>{if(!menu.querySelector('summary').contains(e.target))menu.open=false},{signal});
+  menu.addEventListener('keydown',e=>{if(e.key==='Escape'){menu.open=false;menu.querySelector('summary').focus()}});
   bridge.addEventListener('message',receive);
   signal.addEventListener('abort',()=>{clearTimeout(timeout);bridge.removeEventListener('message',receive)},{once:true});
   setup.onclick=e=>{e.stopPropagation();request('power-setup')};
-  start.onclick=()=>request(configured?'power-open':'power-setup');
+  // The desktop observes trusted clicks itself. Never forward a power command from page code.
+  start.onclick=()=>{if(!quick)request(configured?'power-open':'power-setup')};
   request('power-read');
 }
