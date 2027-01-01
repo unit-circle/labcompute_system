@@ -15,14 +15,19 @@ namespace LabCompute.Desktop {
         string pendingId;
         DateTime lastCompletion=DateTime.MinValue;
         void CancelAi(){if(pendingAi!=null)pendingAi.Cancel();}
-        async Task<string> Account(Uri origin,bool ownerOnly=false){
+        async Task<string> SessionCookie(Uri origin){
             if(origin==null || !view.Visible || view.CoreWebView2==null)return null;
             var identity=new Uri(origin,"api/auth/me");
             var cookies=await view.CoreWebView2.CookieManager.GetCookiesAsync(identity.AbsoluteUri);
             var session=Array.Find(new List<CoreWebView2Cookie>(cookies).ToArray(),c=>c.Name=="labcompute_session");
-            if(session==null || String.IsNullOrEmpty(session.Value))return null;
+            return session==null?null:session.Value;
+        }
+        async Task<string> Account(Uri origin,bool ownerOnly=false){
+            var session=await SessionCookie(origin);
+            if(String.IsNullOrEmpty(session) || server!=origin)return null;
+            var identity=new Uri(origin,"api/auth/me");
             using(var req=new HttpRequestMessage(HttpMethod.Get,identity)){
-                req.Headers.Add("Cookie","labcompute_session="+session.Value);
+                req.Headers.Add("Cookie","labcompute_session="+session);
                 using(var res=await accountsClient.SendAsync(req)){
                     if(!res.IsSuccessStatusCode || server!=origin)return null;
                     object result=codec.DeserializeObject(await res.Content.ReadAsStringAsync());
@@ -50,6 +55,11 @@ namespace LabCompute.Desktop {
                 }
                 if(type=="power-read" || type=="power-open" || type=="power-setup"){
                     await ChassisMessage(origin,type,id,reply);return;
+                }
+                if(type=="system-shutdown"){
+                    if(sender==view.CoreWebView2)
+                        await SystemShutdownGesture(origin,msg,reply);
+                    return;
                 }
                 if(type=="power-gesture"){
                     if(sender==view.CoreWebView2)

@@ -86,6 +86,12 @@ install -m 0700 deploy/portal/labcompute-connect.py ~/.ssh/labcompute-connect/re
 
 ### 现有 SSH 账号的一次性主机电源授权
 
-当门户作为 systemd 用户服务运行时，在服务器上通过 `sudo sh deploy/portal/enable-owner-power.sh UNIX_ACCOUNT PORTAL_UNIT ABSOLUTE_STATE_SQLITE3_PATH` 安装电源代理。三个参数分别是运行门户的 Unix 账号、实际运行的用户服务单元名以及门户的状态数据库绝对路径。安装完成后 `labcompute-owner-power.socket` 随系统启动。代理同时检查调用进程的 Unix 身份、门户服务的 MainPID 和群主电源确认密码，只接受状态探测、关机和重启三种请求。
+当门户作为 systemd 用户服务运行时，在服务器上通过 `sudo sh deploy/portal/enable-owner-power.sh UNIX_ACCOUNT PORTAL_UNIT ABSOLUTE_STATE_SQLITE3_PATH` 安装电源代理。三个参数分别是运行门户的 Unix 账号、实际运行的用户服务单元名以及门户的状态数据库绝对路径。安装完成后 `labcompute-owner-power.socket` 随系统启动。代理检查调用进程的 Unix 身份和门户服务的 MainPID，只接受状态探测、关机和重启三种请求。
 
-群主输入主机名和**首次授权时的群主平台密码**确认电源操作，无需再次输入 Linux sudo 密码。系统仅保留独立的密码校验值。后续修改平台登录密码不会自动修改电源确认密码。需要轮换时，管理员在维护窗口将 `/etc/labcompute-owner-power/owner.json` 移到 root 私有的备份位置，再执行同一安装命令。撤销主机授权可执行 `sudo systemctl disable --now labcompute-owner-power.socket`。
+默认使用**首次授权时的群主平台密码**确认电源操作，无需再次输入 Linux sudo 密码。系统仅保留独立的密码校验值。后续修改平台登录密码不会自动修改电源确认密码。需要轮换时，管理员在维护窗口将 `/etc/labcompute-owner-power/owner.json` 移到 root 私有的备份位置，再执行同一安装命令。撤销主机授权可执行 `sudo systemctl disable --now labcompute-owner-power.socket`。
+
+### 关机只需确认
+
+更新门户、电源代理和使用的客户端后，主机管理员可在上述代理已安装的机器上执行 `sudo install -o root -g root -m 0600 /dev/null /etc/labcompute-owner-power/confirm-only-poweroff`。刷新电源页后，已登录的群主可核对主机和任务，点击「确认关机」。任何能使用该群主会话的人都能提交关机请求。此选项不改变重启、BMC 或其他角色的权限。
+
+代理仅接受指定用户及门户主进程的请求。门户在接到关机请求时校验群主会话、当前主机名和明确确认，代理再次检查主机策略。撤销时用 `sudo unlink /etc/labcompute-owner-power/confirm-only-poweroff` 移除此标记。刷新页面后恢复密码确认，原密码校验值始终保留。

@@ -22,7 +22,7 @@
 | 软件包和环境 | `assets_api.py`、`assets.py`、`downloads.py`、`environments.py` 和 `runtimes.py`。核对来源、解释器、归档可见范围，以及中断后项目原有环境是否可用。 | `test_downloads.py`、`test_environments.py`、`test_runtimes.py` |
 | 训练与仪表盘 | 从 `live-compute.js` 追到 `compute_api.py`、`compute_service.py` 与 `compute_metrics.py`。区分设备请求、调度分配和测量结果。无采样时保留未知状态。 | `test_compute.py`、`browser-resources.cjs` |
 | Notebook | `compute_api.py` 的 `start_jupyter` 根据 `s.notebooks.available` 分流。SSH 路径检查 `ssh_notebooks.py`、`notebook_cpu.py` 和 `memory_policy.py`。调度路径检查 `compute_service.py` 和 `compute_backends.py` 中的 Hub 与 Slurm。 | `test_notebook_cpu.py`、`test_memory_policy.py`、`test_compute_hub_readiness.py` |
-| 主机操作 | `ops.py` 对重启和关机校验群主身份及主机名，启用电源代理时还需确认密码。桌面远程开机走 `desktop/windows/ChassisPower.cs` 的独立路径。 | `browser-power-confirmation.cjs`、`DesktopChassisPowerTest.cs`。先核对替身或测试环境，真实开关机需单独授权。 |
+| 主机操作 | `ops.py` 对重启和关机校验群主身份及主机名。`poweroff_confirm_only` 仅针对系统关机，电源代理会在执行时复核主机策略。桌面系统关机由 `desktop/windows/SystemShutdown.cs` 调用同一接口，BMC 快捷开关机走 `ChassisPower.cs` 的独立路径。 | `test_ops.py`、`test_power_broker.py`、`browser-power-confirmation.cjs`、`DesktopSystemShutdownTest.cs`、`DesktopChassisVaultTest.cs`、`DesktopChassisPowerTest.cs`。先核对替身或测试环境，真实开关机需单独授权。 |
 
 ## 选择验证层次
 

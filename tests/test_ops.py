@@ -5,7 +5,7 @@ import tempfile
 import threading
 import socket
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
@@ -116,6 +116,71 @@ def portal_call(base,token,path,body=None):
         return reply.status,json.load(reply)
 
 class TestOps(unittest.TestCase):
+    def test_owner_confirmed_shutdown(self):
+        # No real broker socket or systemctl, including at application startup.
+        with tempfile.TemporaryDirectory() as root, patch('labcompute.ops.POWER_SOCKET') as sock, \
+             patch('labcompute.ops.broker_power') as broker, patch('labcompute.ops.systemctl') as direct, \
+             patch('labcompute.ops.systemd',return_value=True):
+            sock.is_socket.return_value=True
+            allowed={'probe','probe-confirmed-poweroff','confirmed-poweroff'}
+            broker.side_effect=lambda action,*args: action in allowed
+            with local_portal(Path(root)/'portal') as (core,base):
+                password=secrets.token_urlsafe(22)
+                core.bootstrap_owner('chief',password)
+                owner=core.login('chief',password)[0]
+                core.create_account('chief','operator','Operator',password)
+                personal=secrets.token_urlsafe(23)
+                core.change_password('operator',password,personal)
+                core.update_account('chief','operator',role='admin')
+                operator=core.login('operator',personal)[0]
+                target=socket.gethostname()
+                def post(body,token=owner,action='poweroff'):
+                    return portal_call(base,token,'/ops/power/'+action,body)[0]
+                body={'confirm':target,'confirmed':True}
+                cap=portal_call(base,owner,'/ops')[1]['capabilities']
+                self.assertTrue(cap['power_password'] and cap['poweroff_confirm_only'])
+                self.assertFalse(portal_call(base,operator,'/ops')[1]['capabilities']['poweroff_confirm_only'])
+                broker.reset_mock()
+                self.assertEqual(post(body,operator),403)
+                self.assertEqual(post(body,'invalid-session'),401)
+                self.assertEqual(post(body,action='reboot'),422)
+                self.assertEqual(post(body,action='confirmed-poweroff'),403)
+                self.assertEqual(post(dict(body,confirm='wrong-'+target)),422)
+                self.assertEqual(post(dict(body,confirmed='true')),422)
+                self.assertEqual(post(dict(body,password='not-a-proof')),422)
+                self.assertEqual(post({'confirm':target}),403)
+                self.assertEqual(post(dict(body,confirmed=False)),403)
+                self.assertEqual(post({'confirm':target},action='reboot'),403)
+                self.assertTrue(all(c.args==('probe',) for c in broker.call_args_list))
+                broker.reset_mock()
+                self.assertEqual(post(body),200)
+                self.assertEqual([c.args for c in broker.call_args_list],[('probe',),('confirmed-poweroff',)])
+                allowed.remove('confirmed-poweroff')
+                allowed.remove('probe-confirmed-poweroff')
+                self.assertFalse(portal_call(base,owner,'/ops')[1]['capabilities']['poweroff_confirm_only'])
+                # Losing the socket after a successful probe must not invoke systemctl.
+                sock.is_socket.side_effect=[True,False]
+                self.assertEqual(post(body),403)
+                sock.is_socket.side_effect=None
+                self.assertEqual(broker.call_args.args,('confirmed-poweroff',))
+                direct.assert_not_called()
+                allowed.add('reboot')
+                self.assertEqual(post({'confirm':target,'password':'dummy'},action='reboot'),200)
+                broker.assert_called_with('reboot','dummy')
+                with closing(core.connect()) as db:
+                    actions=[r[0] for r in db.execute("SELECT action FROM audit_core WHERE action LIKE 'power.%'")]
+                self.assertEqual(actions.count('power.poweroff.accepted'),1)
+                self.assertIn('power.poweroff.failed',actions)
+                sock.is_socket.return_value=False
+                with patch.dict(os.environ,{'LABCOMPUTE_ALLOW_POWER':'0'}):
+                    self.assertFalse(portal_call(base,owner,'/ops')[1]['capabilities']['poweroff_confirm_only'])
+                    self.assertEqual(post(body),403)
+                    direct.assert_not_called()
+                with patch.dict(os.environ,{'LABCOMPUTE_ALLOW_POWER':'1'}):
+                    self.assertTrue(portal_call(base,owner,'/ops')[1]['capabilities']['poweroff_confirm_only'])
+                    self.assertEqual(post(body),200)
+                    direct.assert_called_once_with('--no-block','poweroff')
+
     def test_scoped_docker_proxy(self):
         with tempfile.TemporaryDirectory() as root, ThreadingHTTPServer(('127.0.0.1',0), FakePortainer) as fixture:
             key=secrets.token_urlsafe(32)

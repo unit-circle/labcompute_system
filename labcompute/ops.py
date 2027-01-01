@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request as URLRequ
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr, StrictBool
 
 from .core_api import actor,core
 from .network import NetworkSampler
@@ -587,11 +587,14 @@ def summary(request:Request):
                  OR action IN ('account.create','account.role','account.enable','account.disable','account.delete',
                                'account.transfer','account.transfer.failed','personal.bind')
                  ORDER BY seq DESC LIMIT 50""")]
+    uses_broker=user['role']=='owner' and POWER_SOCKET.is_socket()
+    power_enabled=user['role']=='owner' and power_ready(ready,uses_broker)
     return {'power_telemetry':power_snapshot(),'audit':history,'node':node_info(core(request).homes),'services':services,'containers':containers,
             'images':managed_images(containers,available),
             'capabilities':{'invitation':user['role']=='owner' and invitation_file().is_file(),'systemd':ready,'portainer':adapter.enabled and 'portainer' not in errors,
-                            'power_password':user['role']=='owner' and POWER_SOCKET.is_socket(),
-                            'power':user['role']=='owner' and power_ready(ready)},
+                            'power_password':uses_broker,
+                            'poweroff_confirm_only':power_enabled and (not uses_broker or broker_power('probe-confirmed-poweroff')),
+                            'power':power_enabled},
             'templates':[{'id':k,'image':v['image']} for k,v in available.items()],
             'errors':errors,'links':links(['cockpit','grafana','ondemand'])}
 
@@ -625,10 +628,10 @@ def broker_power(action,password=''):
         return False
 
 
-def power_ready(ready):
+def power_ready(ready,uses_broker):
     if not ready:
         return False
-    if POWER_SOCKET.is_socket():
+    if uses_broker:
         return broker_power('probe')
     return os.getenv('LABCOMPUTE_ALLOW_POWER')=='1'
 
@@ -686,6 +689,7 @@ def lifecycle(request:Request,ident:str,action:str):
 
 class Confirmation(BaseModel):
     confirm:str
+    confirmed:StrictBool = False
     password:SecretStr | None = None
 
 
@@ -694,13 +698,22 @@ def power(request:Request,action:str,body:Confirmation):
     user=manager(request)
     if user['role'] != 'owner':
         raise HTTPException(403,'Only the workspace owner can shut down or reboot the host.')
-    if action not in ('reboot','poweroff') or not power_ready(systemd()):
+    # Use the same route for readiness and execution even if the socket disappears.
+    uses_broker=POWER_SOCKET.is_socket()
+    if action not in ('reboot','poweroff') or not power_ready(systemd(),uses_broker):
         raise HTTPException(403,'Power controls are disabled.')
     if body.confirm != socket.gethostname():
         raise HTTPException(422,'Enter the exact hostname to confirm.')
+    if body.confirmed and (action!='poweroff' or body.password is not None):
+        raise HTTPException(422,'Invalid shutdown confirmation.')
     with operation(request,user,'power.'+action,socket.gethostname()):
-        if POWER_SOCKET.is_socket():
-            if not body.password or not broker_power(action,body.password.get_secret_value()):
+        if uses_broker:
+            if body.confirmed:
+                # The root-owned broker checks the policy again at dispatch.
+                # A refusal must never fall through to a different power path.
+                if not broker_power('confirmed-poweroff'):
+                    raise HTTPException(403,'Shutdown confirmation was declined. Refresh the power page.')
+            elif not body.password or not broker_power(action,body.password.get_secret_value()):
                 raise HTTPException(403,'Power confirmation failed. Verify the owner confirmation password or contact the host operator.')
         else:
             systemctl('--no-block',action)

@@ -476,7 +476,15 @@ export async function opsView({signal,user,route}){
   const lastPower=(info.audit??[]).find(row=>row.target===node.hostname&&/^power\.(poweroff|reboot)\.(accepted|failed|requested)$/.test(row.action));
   const powerReceipts={accepted:t('已受理','Accepted'),failed:t('失败','Failed'),requested:t('已提交，等待回执','Submitted, awaiting acknowledgment')};
   const receipt=lastPower?'<p class="power-receipt">'+esc(localTime(lastPower.created))+' · '+(lastPower.action.includes('.poweroff.')?t('关机','Shutdown'):t('重启','Reboot'))+' · '+powerReceipts[lastPower.action.split('.').at(-1)]+'</p>':'';
-  const powerButton=(operation,label)=>btn('ops-power',label,node.hostname,false,'data-operation="'+operation+'" data-proof="'+(cap.power_password?'1':'0')+'"'+(cap.power===true?'':' disabled'));
+  const powerButton=(operation,label)=>{
+    // Reboot keeps its own authorization requirements even when shutdown only needs a click.
+    let proof=cap.power_password?'password':'hostname';
+    if(operation==='poweroff'){
+      if(cap.poweroff_confirm_only===true)proof='confirm';
+      else if(cap.power_password===false)proof='legacy-direct';
+    }
+    return btn('ops-power',label,node.hostname,false,'data-operation="'+operation+'" data-proof="'+proof+'"'+(cap.power===true?'':' disabled'));
+  };
   const owner=user.role==='owner',desktop=Boolean(window.chrome?.webview&&navigator.userAgent.includes('LabComputePower/1'));
   const quickOff=desktop?'<div class="power-stop" hidden><button type="button" class="btn" data-quick-power="shutdown">'+t('一键关机','One-click shutdown')+'</button>'+
     '<details><summary aria-label="'+t('其他关机方式','Other shutdown options')+'"></summary></details></div>':'';
@@ -647,19 +655,29 @@ export async function adminAction(action,id,el,{refresh,signal}){
     return;
   }
   if(action.startsWith('ops-')){
-    const operation=el.dataset.operation,power=action==='ops-power';
-    const needsPassword=power&&el.dataset.proof==='1';
+    const {operation,proof}=el.dataset,power=action==='ops-power';
+    const confirmOnly=power&&operation==='poweroff'&&['confirm','legacy-direct'].includes(proof);
+    const needsPassword=power&&proof==='password';
     const path=power?'/ops/power/'+operation:'/ops/'+(action==='ops-service'?'services':'containers')+'/'+encodeURIComponent(id)+'/'+operation;
-    const fields=(power?'<p>'+t('此操作会中断整台服务器上的任务、SSH 连接和 Jupyter 会话。','This interrupts jobs, SSH connections, and Jupyter sessions on the entire server.')+'</p><p class="destructive-target">'+esc(document.querySelector('[data-power-load]')?.textContent)+'</p>':'')+
+    const warning=t('此操作会中断整台服务器上的任务、SSH 连接和 Jupyter 会话。','This interrupts jobs, SSH connections, and Jupyter sessions on the entire server.');
+    const workload=power?esc(document.querySelector('[data-power-load]')?.textContent):'';
+    const fields=confirmOnly?
+      '<p class="destructive-target">'+t('目标主机 ','Host ')+esc(id)+'</p><p>'+workload+'</p><p>'+warning+'</p>':
+      (power?'<p>'+warning+'</p><p class="destructive-target">'+workload+'</p>':'')+
       '<p class="mono">'+esc(id)+'</p>'+
       (power?field(t('输入主机名确认','Enter the hostname to confirm'),input('confirm','','text','required autocomplete="off"')):'')+
       (needsPassword?field(t('群主电源确认密码','Owner power confirmation password'),input('password','','password','required maxlength="512" autocomplete="off" aria-describedby="power-password-help"'))+
         '<p id="power-password-help">'+t('请输入启用服务器电源授权时设置的密码。','Enter the password set when host power control was enabled.')+'</p>':'');
-    modal({name:el.textContent,fields,submit:el.textContent,
-      init:(_dialog,form)=>{if(power)form.noValidate=true},
+    modal({name:el.textContent,fields,submit:confirmOnly?t('确认关机','Confirm shutdown'):el.textContent,
+      init:(_dialog,form)=>{
+        if(power)form.noValidate=true;
+        // The shared modal otherwise focuses Submit when the form has no text fields.
+        if(confirmOnly)queueMicrotask(()=>form.querySelector('[data-dialog-close]')?.focus());
+      },
       onSave:async f=>{
-        if(power&&val(f,'confirm')!==id)throw Error(t('主机名不匹配，请输入上方显示的完整主机名。','Enter the exact hostname shown above.'));
+        if(power&&!confirmOnly&&val(f,'confirm')!==id)throw Error(t('主机名不匹配，请输入上方显示的完整主机名。','Enter the exact hostname shown above.'));
         const body=power?{confirm:id}:undefined;
+        if(confirmOnly&&proof==='confirm')body.confirmed=true;
         if(needsPassword){
           body.password=val(f,'password');
           if(!body.password)throw Error(t('请输入群主电源确认密码。','Enter the owner power confirmation password.'));

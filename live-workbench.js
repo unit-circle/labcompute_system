@@ -126,7 +126,7 @@ export function mountChassis(shell,signal){
     stop.dataset.quickPower=countdown?'cancel':'shutdown';
     stop.textContent=countdown?t('取消关机','Cancel shutdown')+' '+left+'s':t('一键关机','One-click shutdown');
     hint.textContent=countdown?t(left+' 秒后正常关机，将中断任务和远程连接。','Shutting down in '+left+' s. Jobs and connections will stop.'):
-      quick?progressText[phase]||t('重启或关机会中断任务和远程连接。关机前有 5 秒可取消。','Restart and shutdown end all jobs and sessions. You have 5 seconds to cancel shutdown.'):originalHint;
+      quick?progressText[phase]||t('重启或关机会中断任务和远程连接。「一键关机」可在 5 秒内取消。','Restart and shutdown end all jobs and sessions. You have 5 seconds to cancel one-click shutdown.'):originalHint;
   }
   function finish(state,enabled=false,phase,left){
     clearTimeout(timeout);pending=null;
@@ -159,6 +159,25 @@ export function mountChassis(shell,signal){
     if(!root.isConnected)return;
     if(data?.type==='power-result'&&data.id===pending)finish(data.configured,data.quick===true,data.phase,data.left);
     if(data?.type==='power-progress'&&quick)progress(data.phase,data.left);
+    if(data?.type==='system-shutdown-result'){
+      const messages={
+        checking:t('正在核对主机和群主权限…','Checking host and owner access…'),
+        changed:t('主机、登录状态或授权已变更。请刷新后重试。','Host, session or permissions changed. Refresh and try again.'),
+        failed:t('无法完成关机前的检查，未发送请求。','Could not complete the pre-shutdown checks. No request sent.'),
+        denied:t('系统拒绝了关机请求。请刷新电源页并核对关机权限。','Shutdown denied. Refresh the power page and check your permissions.'),
+        unknown:t('未确认服务器回执。请核对机箱状态，未自动重试。','No confirmed reply. Check chassis power. No automatic retry.'),
+        cancelled:t('已取消关机，未发送请求。','Shutdown cancelled. No request sent.'),
+        forgotten:t('已移除此电脑上的系统关机密码，关机已取消。','Forgot the OS shutdown password on this PC. Shutdown cancelled.'),
+        accepted:t('系统已受理关机请求，尚未确认机箱断电。','OS shutdown accepted. Power off has not been confirmed.'),
+        saved:t('系统已受理关机请求，密码已保存在这台电脑上。','OS shutdown accepted. Password saved on this PC.'),
+        unsaved:t('系统已受理关机请求，但本机未能保存密码。','OS shutdown accepted. Could not save the password on this PC.')
+      };
+      if(!Object.hasOwn(messages,data.state))return;
+      const busy=data.state==='checking';
+      start.disabled=setup.disabled=stop.disabled=busy;
+      reboot.disabled=systemOff.disabled=!allowSystem||busy;
+      hint.textContent=messages[data.state];
+    }
   };
   document.addEventListener('click',e=>{if(!menu.querySelector('summary').contains(e.target))menu.open=false},{signal});
   menu.addEventListener('keydown',e=>{if(e.key==='Escape'){menu.open=false;menu.querySelector('summary').focus()}});

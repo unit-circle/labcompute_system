@@ -98,7 +98,7 @@ namespace LabCompute.Desktop {
             }
         }
         async Task ConfigureChassis(Uri origin){
-            if(configuringChassis || quickRequest!=null)return;
+            if(configuringChassis || quickRequest!=null || systemShutdownBusy)return;
             configuringChassis=true;
             try{
                 int epoch=powerEpoch;
@@ -147,6 +147,39 @@ namespace LabCompute.Desktop {
         void OfflineBindingChanged(){
             note.Text="本机的机箱配置已变更或无法读取。请核对工作区和 BMC 设置，未发送开机请求。";
             RefreshWake();
+        }
+
+        bool systemShutdownBusy;
+        async Task SystemShutdownGesture(Uri origin,object msg,Action<object> reply){
+            if(systemShutdownBusy || quickRequest!=null || configuringChassis || !IsPowerPage(origin) ||
+               String.IsNullOrEmpty(quickProof) || !Object.Equals(Completion.Field(msg,"proof"),quickProof))return;
+            var host=Completion.Field(msg,"host") as string;
+            var workload=Completion.Field(msg,"workload") as string;
+            bool english=Object.Equals(Completion.Field(msg,"english"),true);
+            bool dark=Object.Equals(Completion.Field(msg,"dark"),true);
+            var path=PowerPath(origin);
+            var browser=view.CoreWebView2;
+            int epoch=powerEpoch,generation=quickGeneration;
+            Func<bool> current=()=>path!=null && !closing && !updating && !connecting &&
+                powerEpoch==epoch && generation==quickGeneration && IsPowerPage(origin) &&
+                view.CoreWebView2==browser && path==PowerPath(origin) &&
+                (ssh==null || (ssh.Endpoint==origin && ssh.IsReady()));
+            systemShutdownBusy=true;
+            try{
+                // Return from the WebView callback before showing modal Windows UI.
+                await Task.Yield();
+                if(!current())return;
+                reply(new{type="system-shutdown-result",state="checking"});
+                var command=new SystemShutdown(accountsClient,origin,path,()=>SessionCookie(origin),current);
+                string result=await command.Run(host,(needsPassword,remembered)=>{
+                    using(var dialog=new SystemShutdownDialog(host,needsPassword,remembered,english,workload,dark)){
+                        var answer=dialog.ShowDialog(this);
+                        return new SystemShutdown.Choice {Result=answer,Remember=dialog.Remember,Password=dialog.Password};
+                    }
+                });
+                if(!closing && view.CoreWebView2==browser && epoch==powerEpoch)
+                    reply(new{type="system-shutdown-result",state=result});
+            }finally{systemShutdownBusy=false;}
         }
     }
 }

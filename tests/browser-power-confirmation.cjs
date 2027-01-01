@@ -6,15 +6,15 @@ const {withPortalBrowser,newPassword} = require('./browser-smoke.cjs');
 withPortalBrowser(async(browser,base)=>{
   const page = await browser.newPage();
   const host = 'fixture-node', password = newPassword();
-  let needsPassword = true, deny = true, role='owner',allowSystem=true;
+  let needsPassword = true, confirmOnly, deny = true, role='owner',allowSystem=true;
   const submissions = [];
   await page.route('**/api/compute',r=>r.fulfill({json:{workloads:[{kind:'job'},{kind:'jupyter'}],sampled_at:1700000000}}));
   await page.route('**/api/auth/me',route=>route.fulfill({json:{user:{id:'fixture',label:'Fixture',role}}}));
   await page.route('**/api/ops/performance',route=>route.fulfill({json:{devices:[]}}));
-  await page.route('**/api/ops',route=>route.fulfill({json:{node:{hostname:host},capabilities:{power:allowSystem,power_password:needsPassword}}}));
+  await page.route('**/api/ops',route=>route.fulfill({json:{node:{hostname:host},capabilities:{power:allowSystem,power_password:needsPassword,poweroff_confirm_only:confirmOnly}}}));
   await page.route('**/api/ops/power/*',route=>{
     submissions.push({action:new URL(route.request().url()).pathname.split('/').pop(),body:route.request().postDataJSON()});
-    return deny?route.fulfill({status:403,json:{detail:'Power confirmation failed. Verify the owner confirmation password or contact the host operator.'}}):route.fulfill({json:{ok:true}});
+    return deny?route.fulfill({status:403,json:{detail:'Power confirmation failed. Verify the owner confirmation password or contact the host operator.'}}):route.fulfill({json:{accepted:true,action:submissions.at(-1).action}});
   });
   await page.goto(base+'/#power');
   const dialog = page.locator('dialog[open]'), submit = dialog.locator('[type=submit]');
@@ -40,6 +40,41 @@ withPortalBrowser(async(browser,base)=>{
     await dialog.waitFor({state:'hidden'});
     assert.deepEqual(submissions.slice(before),Array(2).fill({action,body:{confirm:host,password}}));
   }
+  const shutdown=page.locator('[data-operation="poweroff"]');
+  confirmOnly=true;
+  for(const [theme,lang,width] of [['dark','en',760],['light','zh',1536]]){
+    await page.evaluate(prefs=>localStorage.setItem('labcompute.appearance.v1',JSON.stringify(prefs)),{theme,lang});
+    await page.setViewportSize({width,height:880});
+    await page.reload();
+    await page.locator('[data-power-load]').filter({hasText:'Jupyter 1'}).waitFor();
+    const before=submissions.length;
+    await shutdown.click();
+    assert.equal(await dialog.locator('input').count(),0);
+    assert.equal(await submit.innerText(),lang==='en'?'Confirm shutdown':'确认关机');
+    assert.ok((await dialog.innerText()).includes(host));
+    assert.match(await dialog.innerText(),/Jupyter 1/);
+    assert.match(await dialog.innerText(),/SSH/);
+    assert.equal(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    assert.ok(await dialog.locator('.formfoot [data-dialog-close]').evaluate(el=>document.activeElement===el));
+    await page.keyboard.press('Enter');
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(submissions.length,before);
+    await shutdown.click();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({state:'hidden'});
+    assert.equal(submissions.length,before);
+    await shutdown.click();
+    await submit.dblclick();
+    await dialog.waitFor({state:'hidden'});
+    assert.deepEqual(submissions.slice(before),[{action:'poweroff',body:{confirm:host,confirmed:true}}]);
+    await page.locator('[data-operation="reboot"]').click();
+    await hostname.waitFor();
+    assert.equal(await dialog.locator('[name=password]').count(),1);
+    await page.keyboard.press('Escape');
+    assert.equal(submissions.length,before+1);
+  }
+  // An older direct systemd backend accepts the hostname, without a broker proof.
+  confirmOnly=undefined;
   needsPassword = false;
   await page.reload();
   await page.locator('[data-operation="reboot"]').click();
@@ -48,9 +83,16 @@ withPortalBrowser(async(browser,base)=>{
   await submit.click();
   await dialog.waitFor({state:'hidden'});
   assert.deepEqual(submissions.at(-1),{action:'reboot',body:{confirm:host}});
+  await shutdown.click();
+  assert.equal(await dialog.locator('input').count(),0);
+  await submit.click();
+  await dialog.waitFor({state:'hidden'});
+  assert.deepEqual(submissions.at(-1),{action:'poweroff',body:{confirm:host}});
+  confirmOnly=true;
+  needsPassword=true;
+  await page.reload();
   await page.route('**/api/ops/power/poweroff',r=>r.abort('connectionreset'));
-  await page.locator('[data-operation="poweroff"]').click();
-  await hostname.fill(host);
+  await shutdown.click();
   await submit.click();
   await dialog.waitFor({state:'hidden'});
   await page.locator('[data-power-outcome]').filter({hasText:'未收到服务器回执'}).waitFor();
@@ -66,6 +108,11 @@ withPortalBrowser(async(browser,base)=>{
       window.powerEvents.push(m.type);
       if(['power-setup','power-open','power-read'].includes(m.type))
         setTimeout(()=>reply({id:m.id,type:'power-result',configured:m.type!=='power-read',quick:window.quick===true}),10);
+      if(m.type==='system-shutdown'&&m.proof==='fixture'){
+        window.osGesture={host:m.host,english:m.english,dark:m.dark,workload:m.workload,keys:Object.keys(m).sort()};
+        reply({type:'system-shutdown-result',state:'checking'});
+        setTimeout(()=>reply({type:'system-shutdown-result',state:'accepted'}),50);
+      }
       if(m.type==='power-gesture'&&m.proof==='fixture'){
         window.gestures.push(m.action);
         const phase={start:'already-on',shutdown:'countdown',cancel:'cancelled'}[m.action];
@@ -131,12 +178,26 @@ withPortalBrowser(async(browser,base)=>{
   assert.equal(submissions.length,beforeQuick);
   assert.deepEqual(await page.evaluate(()=>window.gestures),['start','shutdown','cancel']);
   await page.locator('.power-stop summary').click();
+  await systemOff.evaluate(el=>el.click());
+  assert.equal(await page.evaluate(()=>window.osGesture),undefined);
   await systemOff.click();
-  await hostname.waitFor();
-  await page.keyboard.press('Escape');
+  await hint.filter({hasText:'系统已受理关机请求'}).waitFor();
+  const os=await page.evaluate(()=>window.osGesture);
+  assert.equal(os.host,host);
+  assert.equal(os.english,false);
+  assert.equal(os.dark,false);
+  assert.match(os.workload,/训练任务 1 · Jupyter 1/);
+  assert.deepEqual(os.keys,['dark','english','host','proof','type','workload']);
+  assert.equal(await dialog.count(),0);
+  assert.equal(submissions.length,beforeQuick);
+  assert.ok(await systemOff.isEnabled());
   await page.evaluate(()=>{window.quick=false});
   await setup.click();
   await systemOff.filter({hasText:'关闭服务器'}).waitFor();
+  await systemOff.click();
+  await hint.filter({hasText:'系统已受理关机请求'}).waitFor();
+  assert.equal(await dialog.count(),0);
+  assert.equal(submissions.length,beforeQuick);
   assert.equal(await stop.isVisible(),false);
   assert.equal(await page.locator('[data-wake-open]').innerText(),'远程开机');
   assert.equal(await page.evaluate(()=>window.powerEvents.some(s=>/power-(start|shutdown|quick|off)/.test(s))),false);
@@ -174,5 +235,5 @@ withPortalBrowser(async(browser,base)=>{
   role='member';await page.reload();
   await page.waitForFunction(()=>window.powerEvents.includes('power-session'));
   assert.equal(await page.locator('[data-action=ops-wake-setup]').count(),0);
-  console.log('PASS original power dialogs, inline trusted gestures, cancel, OS fallback, roles and opt-out (mocked actions).');
+  console.log('PASS confirmation-only shutdown, cancel, double click, legacy password, reboot, native gestures, roles and opt-out (mocked actions).');
 }).catch(error=>{console.error(error);process.exitCode=1});

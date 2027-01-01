@@ -94,7 +94,7 @@ namespace LabCompute.Desktop {
             }
         }
         async Task RunQuickPower(bool start,bool offline){
-            if(quickRequest!=null || configuringChassis || closing || updating || connecting)return;
+            if(quickRequest!=null || systemShutdownBusy || configuringChassis || closing || updating || connecting)return;
             var origin=offline?null:server;
             if(offline?(!start || view.Visible || !connect.Visible):(quickBinding==null || !IsPowerPage(origin)))return;
             CancelShutdownCheck();
